@@ -49,6 +49,7 @@ Restricted to the `@ArchipelagoAdmin` role.
 | `/apserver host:… [password] [channel]` | Server address (e.g. `archipelago.gg:38281`), optional room password, and the channel where the bot posts its messages. **First command to run.** |
 | `/apforum [forum]` | Posts hints in a forum, one post per slot. With no argument: disables it. |
 | `/aplogs [channel] [items]` | Relays server messages to a channel. `items`: important only (default), all, or none. With no channel: disables it. |
+| `/apdeathlink [channel]` | Announces DeathLinks in a dedicated channel (see below). With no argument: disables it. |
 | `/aproom [url]` | Restarts the room if it stops (see below). With no argument: disables it. |
 | `/reset [confirm]` | Wipes this server's config, all links and hint tracking (disconnects every slot). Requires `confirm:yes`. Irreversible. |
 | `/ap !admin …` | Archipelago server administration commands (private reply). |
@@ -84,6 +85,19 @@ When a hint is created, the bot posts it with a ping for the player who receives
 - **Found hint** (the location is checked): the message is struck through and marked ✅. Hints found while the bot was stopped are struck through at restart.
 - The reply to `/hint` repeats the hint message with a link to the exact forum message, or "✅ Item already found" if the location is already checked.
 - A hint that has already been posted is never reposted (for example "Hint was previously used, no points deducted.").
+- When the server reports a different seed (new game), hint tracking is reset automatically; links and forum posts are kept.
+- If posting a hint fails (missing channel, permissions), it is posted the next time the server sends it again (for example by rerunning `/hint`).
+
+## DeathLink
+
+With `/apdeathlink channel:#deaths`, each DeathLink is announced in that channel with a random funny message (edit `DEATH_MESSAGES` in `bot.py` to change them), pinging the player who died (unlinked slots appear by name), with the cause of death underneath when the game provides one:
+
+```
+💀 @player est mort, la honte !
+> player fell into the lava
+```
+
+The bot's connections carry the `DeathLink` tag to receive these events; it never sends one. At least one linked slot must be connected, and only deaths from players who enabled DeathLink in their game are seen.
 
 ## Server logs
 

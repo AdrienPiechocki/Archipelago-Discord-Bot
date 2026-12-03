@@ -64,6 +64,13 @@ class Store:
         g["log_channel"], g["log_items"] = channel_id, items
         self._save()
 
+    def deathlink_channel(self, gid: int) -> Optional[int]:
+        return self.guild(gid).get("deathlink_channel")
+
+    def set_deathlink_channel(self, gid: int, channel_id: Optional[int]):
+        self.guild(gid)["deathlink_channel"] = channel_id
+        self._save()
+
     # --- forum des hints ---------------------------------------------
 
     def forum_of(self, gid: int) -> Optional[int]:
@@ -88,6 +95,19 @@ class Store:
         self._save()
 
     # --- messages de hints (pour barrer ceux qui sont validés) -----------
+
+    def set_seed(self, gid: int, seed: str) -> bool:
+        """Mémorise la seed de la partie. Si elle a changé, oublie le suivi des hints et renvoie True."""
+        g = self.guild(gid)
+        old = g.get("seed")
+        if old == seed:
+            return False
+        g["seed"] = seed
+        if old:
+            g.pop("hint_messages", None)
+            g.pop("hint_found", None)
+        self._save()
+        return bool(old)
 
     @staticmethod
     def _hint_key(receiver: str, finder: str, item: str, location: str) -> str:

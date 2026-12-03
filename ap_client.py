@@ -54,19 +54,25 @@ class DataPackage:
 
 HintCallback = Callable[["SlotConnection", HintInfo], Awaitable[None]]
 LogCallback = Callable[["SlotConnection", dict, str], Awaitable[None]]  # (connexion, paquet PrintJSON, texte)
+SeedCallback = Callable[["SlotConnection", str], Awaitable[None]]  # (connexion, nom de la seed)
+# (connexion, slot mort, horodatage, cause)
+DeathCallback = Callable[["SlotConnection", str, Optional[float], Optional[str]], Awaitable[None]]
 # Types de messages du serveur relayés comme "logs" (les hints ont leur propre circuit)
 LOG_TYPES = {"ItemSend", "ItemCheat", "Join", "Part", "Goal", "Chat", "ServerChat", "Release", "Collect", "Countdown"}
 
 
 class SlotConnection:
     def __init__(self, host: str, slot: str, password: Optional[str], datapackage: DataPackage,
-                 on_hint: HintCallback, on_log: Optional[LogCallback] = None):
+                 on_hint: HintCallback, on_log: Optional[LogCallback] = None,
+                 on_seed: Optional[SeedCallback] = None, on_death: Optional[DeathCallback] = None):
         self.host = host
         self.slot = slot
         self.password = password or None
         self.dp = datapackage
         self.on_hint = on_hint
         self.on_log = on_log
+        self.on_seed = on_seed
+        self.on_death = on_death
 
         self.ws = None
         self.ready = asyncio.Event()  # posé dès qu'on sait si la connexion marche ou non
@@ -135,7 +141,6 @@ class SlotConnection:
         while True:
             try:
                 await self._session()
-                backoff = 2
             except asyncio.CancelledError:
                 raise
             except APError as e:  # refus définitif (mauvais nom, mauvais mot de passe...)
@@ -148,6 +153,8 @@ class SlotConnection:
                 if not self.ready.is_set():
                     self.error = f"Impossible de joindre {self.host} ({e})"
                     self.ready.set()
+            if self.connected.is_set():  # la session avait abouti : on repart du délai minimal
+                backoff = 2
             self.connected.clear()
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 120)
@@ -166,7 +173,7 @@ class SlotConnection:
         await self._send({
             "cmd": "Connect", "password": self.password, "name": self.slot,
             "version": {**self._version, "class": "Version"},
-            "tags": ["TextOnly"], "items_handling": 0b111, "uuid": uuid.uuid4().hex,
+            "tags": ["TextOnly", "DeathLink"],  # DeathLink : pour être averti des morts "items_handling": 0b111, "uuid": uuid.uuid4().hex,
             "game": "", "slot_data": False,
         })
 
@@ -176,6 +183,11 @@ class SlotConnection:
         cmd = pkt.get("cmd")
         if cmd == "RoomInfo":
             self._version = {k: pkt["version"][k] for k in ("major", "minor", "build")}
+            if self.on_seed and pkt.get("seed_name"):  # avant tout hint : permet de détecter une nouvelle partie
+                try:
+                    await self.on_seed(self, pkt["seed_name"])
+                except Exception:  # noqa: BLE001
+                    log.exception("on_seed a échoué")
             missing = [g for g in pkt.get("games", []) if not self.dp.has(g)]
             if missing:
                 await self._send({"cmd": "GetDataPackage", "games": missing})
@@ -219,6 +231,19 @@ class SlotConnection:
                 await self._send({"cmd": "Sync"})
         elif cmd == "PrintJSON":
             await self._on_print(pkt)
+        elif cmd == "Bounced" and "DeathLink" in pkt.get("tags", []):
+            await self._on_deathlink(pkt.get("data", {}))
+
+    async def _on_deathlink(self, data: dict):
+        source = data.get("source")
+        if not self.on_death or not source:
+            return
+        if source not in self.slot_names.values():  # certains clients envoient l'alias : on revient au nom du slot
+            source = next((self.slot_names[s] for s, a in self.slot_aliases.items() if a == source), source)
+        try:
+            await self.on_death(self, source, data.get("time"), data.get("cause"))
+        except Exception:  # noqa: BLE001
+            log.exception("on_death a échoué")
 
     def _hint_info(self, recv: int, finder: int, item_id: int, location_id: int, found: bool) -> HintInfo:
         return HintInfo(
@@ -332,20 +357,51 @@ class APManager:
     """Gère les connexions, indexées par (guild_id, slot)."""
 
     def __init__(self, on_hint: Callable[[int, SlotConnection, HintInfo], Awaitable[None]],
-                 on_log: Optional[Callable[[int, SlotConnection, dict, str], Awaitable[None]]] = None):
+                 on_log: Optional[Callable[[int, SlotConnection, dict, str], Awaitable[None]]] = None,
+                 on_seed: Optional[Callable[[int, str], Awaitable[None]]] = None,
+                 on_death: Optional[Callable[[int, str, Optional[float], Optional[str]], Awaitable[None]]] = None):
         self._on_hint = on_hint
         self._on_log = on_log
+        self._on_seed = on_seed
+        self._on_death = on_death
         self.conns: dict[tuple[int, str], SlotConnection] = {}
         self.datapackages: dict[str, DataPackage] = {}
 
     def ensure(self, guild_id: int, host: str, slot: str, password: Optional[str]) -> SlotConnection:
         key = (guild_id, slot)
         old = self.conns.get(key)
-        if old and old.host == host and old.password == (password or None) and not old.error:
+        if old and self._reusable(old, host, password):
             return old
         if old:
             asyncio.create_task(old.stop())
+        conn = self.conns[key] = self._create(guild_id, host, slot, password)
+        return conn
 
+    async def connect_checked(self, guild_id: int, host: str, slot: str, password: Optional[str]) -> SlotConnection:
+        """Comme `ensure`, mais ne remplace la connexion existante que si la nouvelle aboutit (sinon APError)."""
+        key = (guild_id, slot)
+        old = self.conns.get(key)
+        if old and self._reusable(old, host, password):
+            await old.wait_ready()
+            return old
+        conn = self._create(guild_id, host, slot, password)
+        try:
+            await conn.wait_ready()
+        except BaseException:
+            await conn.stop()
+            raise
+        old = self.conns.get(key)
+        self.conns[key] = conn
+        if old:
+            await old.stop()
+        return conn
+
+    @staticmethod
+    def _reusable(conn: SlotConnection, host: str, password: Optional[str]) -> bool:
+        return conn.host == host and conn.password == (password or None) and not conn.error
+
+    def _create(self, guild_id: int, host: str, slot: str, password: Optional[str]) -> SlotConnection:
+        """Démarre une connexion sans l'enregistrer."""
         async def cb(conn: SlotConnection, info: HintInfo):
             await self._on_hint(guild_id, conn, info)
 
@@ -353,8 +409,16 @@ class APManager:
             if self._on_log:
                 await self._on_log(guild_id, conn, pkt, text)
 
-        conn = SlotConnection(host, slot, password, self.datapackages.setdefault(host, DataPackage()), cb, log_cb)
-        self.conns[key] = conn
+        async def seed_cb(conn: SlotConnection, seed: str):
+            if self._on_seed:
+                await self._on_seed(guild_id, seed)
+
+        async def death_cb(conn: SlotConnection, source: str, when: Optional[float], cause: Optional[str]):
+            if self._on_death:
+                await self._on_death(guild_id, source, when, cause)
+
+        conn = SlotConnection(host, slot, password, self.datapackages.setdefault(host, DataPackage()),
+                              cb, log_cb, seed_cb, death_cb)
         conn.start()
         return conn
 

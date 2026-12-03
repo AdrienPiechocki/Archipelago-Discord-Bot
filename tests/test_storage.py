@@ -102,3 +102,15 @@ def test_reset_guild(store):
     store.reset_guild(G)
     assert G not in store.guild_ids()
     assert store.guild(G)["host"] is None
+
+
+def test_set_seed_clears_hint_tracking_only_on_change(store):
+    hint = ("Alice", "Bob", "Sword", "Chest")
+    store.set_hint_messages(G, hint, [(1, 2)])
+    store.mark_hint_found(G, hint)
+    assert not store.set_seed(G, "a")  # première seed connue : rien à effacer
+    assert not store.set_seed(G, "a")
+    assert store.is_hint_found(G, hint)
+    assert store.set_seed(G, "b")
+    assert not store.is_hint_found(G, hint)
+    assert store.get_hint_messages(G, hint) == []

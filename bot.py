@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import os
+import random
 import time
+from collections import deque
 from urllib.parse import urlparse
 
 import aiohttp
@@ -31,9 +33,10 @@ class ArchipelagoBot(commands.Bot):
         intents = discord.Intents.default()
         intents.message_content = True  # pour les commandes "!hint"
         super().__init__(command_prefix="!", intents=intents)
-        self.ap = APManager(self.on_hint, self.on_log)
+        self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death)
         self.log_queues: dict[int, list[str]] = {}
         self.seen_hints: set[tuple] = set()
+        self.seen_deaths: deque[tuple] = deque(maxlen=200)
         self.forum_lock = asyncio.Lock()  # évite de créer deux posts pour le même slot
 
     async def setup_hook(self):
@@ -168,6 +171,40 @@ class ArchipelagoBot(commands.Bot):
         uid = store.owner_of(gid, slot)
         return f"<@{uid}>" if uid else f"**{slot}**"
 
+    async def on_seed(self, gid: int, seed: str):
+        if store.set_seed(gid, seed):
+            log.info("Nouvelle partie sur le serveur %s : suivi des hints remis à zéro", gid)
+            self.forget_hints(gid)
+
+    def forget_hints(self, gid: int):
+        """Vide la mémoire des hints déjà vus pour une guilde."""
+        self.seen_hints = {k for k in self.seen_hints if k[0] != gid and not (k[0] == "found" and k[1] == gid)}
+
+    async def on_death(self, gid: int, slot: str, when: float | None, cause: str | None = None):
+        channel_id = store.deathlink_channel(gid)
+        if not channel_id:
+            return
+        key = (gid, slot, when)
+        if key in self.seen_deaths:  # chaque connexion de slot reçoit le même DeathLink
+            return
+        self.seen_deaths.append(key)
+        channel = self.get_channel(channel_id)
+        if channel is None:
+            log.warning("Salon DeathLink %s introuvable (supprimé ? permissions ?)", channel_id)
+            return
+        uid = store.owner_of(gid, slot)
+        who = f"<@{uid}>" if uid else f"**{discord.utils.escape_markdown(slot)}**"
+        # `slot` vient d'un client Archipelago : seul le propriétaire du slot peut être pingé
+        mentions = discord.AllowedMentions(users=[discord.Object(uid)], roles=False, everyone=False) if uid \
+            else NO_MENTIONS
+        text = "💀 " + random.choice(DEATH_MESSAGES).format(who=who)
+        if cause and cause.strip():  # facultative, texte libre fourni par le jeu : tenue sur une ligne et bornée
+            text += f"\n> {discord.utils.escape_markdown(' '.join(cause.split())[:500])}"
+        try:
+            await channel.send(text, allowed_mentions=mentions)
+        except discord.DiscordException:
+            log.exception("Impossible d'écrire dans le salon DeathLink")
+
     async def on_hint(self, gid: int, conn: SlotConnection, h: HintInfo):
         key = (gid, h.receiver, h.finder, h.item, h.location)
         if h.found:
@@ -179,23 +216,23 @@ class ArchipelagoBot(commands.Bot):
             # déjà posté (avant un redémarrage du bot par exemple) : `!hint` sur un hint existant le renvoie
             # ("Hint was previously used, no points deducted.") mais il ne faut pas le reposter
             return
-        if store.forum_of(gid):
+        try:
             # forum configuré : les hints vont là et nulle part ailleurs, même si le forum est introuvable
-            try:
-                sent = await self.post_in_forum(gid, h)
-            except discord.DiscordException:
-                log.exception("Impossible de poster le hint dans le forum (supprimé ? permissions ?). "
-                              "Hint non posté : refais /apforum ou corrige les permissions.")
-                self.seen_hints.discard(key)  # sera retenté si le hint est renvoyé une fois le forum réparé
-                return
-        else:
-            channel_id = store.guild(gid)["channel"]
-            channel = self.get_channel(channel_id) if channel_id else None
-            if channel is None:
-                return
-            msg = await channel.send(self.hint_text(gid, h), allowed_mentions=MENTIONS)
-            sent = [(channel.id, msg.id)]  # (salon ou post, message), pour pouvoir barrer le hint plus tard
+            sent = await (self.post_in_forum(gid, h) if store.forum_of(gid) else self.post_in_channel(gid, h))
+        except Exception:  # noqa: BLE001
+            log.exception("Hint non posté (salon ou forum supprimé ? permissions ?) : "
+                          "corrige la config avec /apserver ou /apforum.")
+            self.seen_hints.discard(key)  # sera retenté si le hint est renvoyé une fois le problème réglé
+            return
         store.set_hint_messages(gid, key[1:], sent)
+
+    async def post_in_channel(self, gid: int, h: HintInfo) -> list[tuple[int, int]]:
+        channel_id = store.guild(gid)["channel"]
+        channel = self.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            raise discord.DiscordException("salon introuvable")
+        msg = await channel.send(self.hint_text(gid, h), allowed_mentions=MENTIONS)
+        return [(channel.id, msg.id)]  # (salon ou post, message), pour pouvoir barrer le hint plus tard
 
     async def mark_found(self, gid: int, h: HintInfo, key: tuple):
         """Le hint a été validé (la location est cochée) : on barre son message."""
@@ -294,6 +331,51 @@ async def ping_room(http: aiohttp.ClientSession, url: str) -> bool:
 
 LOG_ICONS = {"ItemSend": "📦", "ItemCheat": "🎁", "Join": "🟢", "Part": "🔴", "Goal": "🏆", "Chat": "💬",
              "ServerChat": "📢", "Release": "🔓", "Collect": "📥", "Countdown": "⏳"}
+
+
+# Un message au hasard à chaque mort ; {who} est remplacé par la mention (ou le nom) du joueur
+DEATH_MESSAGES = [
+    "{who} est mort, la honte !",
+    "{who} est décédé, paix à son âme...",
+    "{who} a déclenché le DeathLink ! Merci pour le cadeau.",
+    "{who} a mordu la poussière. Et tout le monde avec.",
+    "{who} vient de tester la gravité. Elle fonctionne.",
+    "{who} a confondu « esquiver » et « encaisser ».",
+    "Une minute de silence pour {who}... voilà, ça suffit.",
+    "{who} a rejoint l'écran de Game Over. Encore.",
+    "{who} pensait que ça passait. Ça ne passait pas.",
+    "Bravo {who}, vraiment. Quel talent.",
+    "{who} a trouvé une nouvelle façon de mourir. La science vous remercie.",
+    "Alerte : {who} a encore fait n'importe quoi !",
+    "{who} a voulu faire le malin. On connaît la suite.",
+    "Ci-gît {who}, qui avait pourtant « la situation sous contrôle ».",
+    "{who} a offert une mort gratuite à tous ses amis. Quelle générosité !",
+    "Les PV de {who} ont quitté la partie.",
+    "{who} est tombé au champ d'honneur. Enfin, « honneur »...",
+    "{who} a passé l'arme à gauche. Et à droite aussi.",
+    "{who} mange désormais les pissenlits par la racine.",
+    "{who} a cassé sa pipe. Quelqu'un a de la colle ?",
+    "RIP {who}. Il ne restera que le souvenir... et la honte.",
+    "{who} est parti rejoindre ses ancêtres. Ils ont l'air déçus.",
+    "{who} a fait un câlin à un ennemi. Mauvaise idée.",
+    "{who} a pris un raccourci vers le cimetière.",
+    "Félicitations à {who} pour cette magnifique chute !",
+    "{who} a essayé. C'est déjà ça. Non, en fait non.",
+    "{who} a oublié que les dégâts, ça fait mal.",
+    "Le skill de {who} est actuellement porté disparu.",
+    "{who} a appuyé sur le mauvais bouton. Au pire moment.",
+    "{who} accuse la manette dans 3, 2, 1...",
+    "« C'était le lag ! » — {who}, probablement.",
+    "{who} vient d'inventer le speedrun de la mort.",
+    "{who} a lu le tutoriel ? Visiblement pas.",
+    "Dernières paroles de {who} : « Regardez ça ! »",
+    "{who} a testé le piège pour voir s'il marchait. Il marche.",
+    "{who} a été vaincu par un ennemi de niveau 1. On ne dira rien.",
+    "La Faucheuse a désormais {who} dans ses favoris.",
+    "{who} nous quitte avec son talent habituel : aucun.",
+    "Encore un exploit signé {who} !",
+    "{who} s'est dit qu'on s'ennuyait. Merci pour l'animation.",
+]
 
 
 class Out:
@@ -407,6 +489,23 @@ async def aplogs(interaction: discord.Interaction, channel: discord.TextChannel 
     await interaction.response.send_message(msg, ephemeral=True)
 
 
+@bot.tree.command(name="apdeathlink", description="Annonce les DeathLink dans un salon (sans salon : désactive)")
+@app_commands.describe(channel="Salon où annoncer les morts")
+@app_commands.guild_only()
+@archipelago_admin()
+async def apdeathlink(interaction: discord.Interaction, channel: discord.TextChannel | None = None):
+    if channel:  # message de test : détecte tout de suite un salon où le bot ne peut pas écrire
+        try:
+            await channel.send("💀 Les DeathLink seront annoncés ici.", allowed_mentions=NO_MENTIONS)
+        except discord.DiscordException as e:
+            return await interaction.response.send_message(
+                f"❌ Je ne peux pas écrire dans {channel.mention} ({e}). Donne au bot les permissions "
+                "« Voir le salon » et « Envoyer des messages » dans ce salon.", ephemeral=True)
+    store.set_deathlink_channel(interaction.guild_id, channel.id if channel else None)
+    msg = f"✅ Les DeathLink seront annoncés dans {channel.mention}." if channel else "Annonces DeathLink désactivées."
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
 @bot.tree.command(name="apforum", description="Poste les hints dans un forum, un post par slot (sans forum : désactive)")
 @app_commands.describe(forum="Le salon forum où créer un post par slot")
 @app_commands.guild_only()
@@ -431,7 +530,7 @@ async def reset(interaction: discord.Interaction, confirm: str = ""):
     for g, slot in [k for k in bot.ap.conns if k[0] == gid]:
         await bot.ap.drop(g, slot)
     store.reset_guild(gid)
-    bot.seen_hints = {k for k in bot.seen_hints if k[0] != gid and not (k[0] == "found" and k[1] == gid)}
+    bot.forget_hints(gid)
     bot.log_queues.pop(gid, None)
     await interaction.response.send_message(
         "🗑️ Données du serveur effacées. Refais `/apserver` pour recommencer.", ephemeral=True)
@@ -458,11 +557,9 @@ async def link(interaction: discord.Interaction, slot: str, password: str | None
         return await interaction.response.send_message(f"Ce slot est déjà lié à <@{owner}>.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
 
-    conn = bot.ap.ensure(gid, g["host"], slot, password or g["password"])
     try:
-        await conn.wait_ready()
+        await bot.ap.connect_checked(gid, g["host"], slot, password or g["password"])
     except APError as e:
-        await bot.ap.drop(gid, slot)
         return await interaction.followup.send(f"❌ {e}", ephemeral=True)
     store.link(gid, uid, slot, password)
     n = len(store.slots_of(gid, uid))
@@ -522,6 +619,7 @@ def format_status(cfg: dict, rows: list[tuple[str, str, str]]) -> str:
              f"Serveur : `{cfg['host']}`" if cfg.get("host") else "Serveur : non configuré (`/apserver`)",
              f"Salon des commandes : {chan(cfg.get('channel'))}",
              f"Forum des hints : {chan(cfg.get('forum'))}",
+             f"DeathLink : {chan(cfg.get('deathlink_channel'))}",
              f"Logs : {chan(log_channel)}" + (f" (items : {cfg.get('log_items', 'important')})" if log_channel else ""),
              f"Room : {cfg['room_url']}" if cfg.get("room_url") else "Room : relance auto désactivée",
              "", f"**Slots liés ({len(rows)})**"]
