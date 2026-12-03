@@ -666,7 +666,7 @@ async def recap_cmd(interaction: discord.Interaction):
     deaths, hints = store.deaths(gid), store.known_hints(gid)
     conns = {slot: bot.ap.get(gid, slot) for _, slot in links}
     stats = recap.collect(links, conns, deaths, hints, store.auto_locations(gid))
-    lines = recap.format_recap(stats, sum(deaths.values()), hints, store.guild(gid).get("seed_since"))
+    lines = recap.format_recap(stats, deaths, hints, store.guild(gid).get("seed_since"))
     for text in recap.split_messages(lines):
         await interaction.followup.send(text, allowed_mentions=NO_MENTIONS)
 

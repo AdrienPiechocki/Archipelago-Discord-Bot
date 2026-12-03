@@ -105,7 +105,7 @@ Deaths are counted per slot and for the whole game. The counters reset on a new 
 
 ## Game recap
 
-`/recap` posts the statistics of the linked slots. Progress, goals and received items come from the Archipelago server: run it while the room is up, or at least without having restarted the bot since. Deaths and hints are only those the bot saw. "Items given" only counts items received by other linked slots. Locations checked and items received through `release` or `collect` are not counted, provided the bot was connected when it happened.
+`/recap` posts the statistics of the linked slots, plus the death count of every slot that triggered a DeathLink (linked or not). Progress, goals and received items come from the Archipelago server: run it while the room is up, or at least without having restarted the bot since. Deaths and hints are only those the bot saw. "Items given" only counts items received by other linked slots. Locations checked and items received through `release` or `collect` are not counted, provided the bot was connected when it happened.
 
 ## Server logs
 

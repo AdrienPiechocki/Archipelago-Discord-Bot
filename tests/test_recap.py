@@ -36,15 +36,17 @@ def test_collect_and_format(monkeypatch):
     assert (a.checked, a.total, a.goal, a.received, a.from_others, a.traps, a.hints) == (2, 4, True, 2, 1, 1, 2)
     assert b.given == 1 and b.deaths == 3 and not b.known
 
-    text = "\n".join(recap.format_recap(stats, 3, hints, since=100.0))
+    text = "\n".join(recap.format_recap(stats, {"Bob": 3, "Carl": 5}, hints, since=100.0))
     assert "**2/4** (50 %, hors release/collect)" in text and "**1/1**" in text and "dont 1 trouvé(s)" in text
     assert "Abonné au cimetière : <@20> (Bob) — 3" in text
     assert "progression indisponible" in text and "<t:100:f>" in text
+    assert "Morts : **8**" in text
+    assert "• **Carl** : 5 mort(s)\n• **Bob** (<@20>) : 3 mort(s)" in text  # slot non lié compris, trié par morts
 
 
 def test_format_without_any_data():
-    text = "\n".join(recap.format_recap(recap.collect([(1, "A")], {}, {}, []), 0, []))
-    assert "Palmarès" not in text and "Locations" not in text
+    text = "\n".join(recap.format_recap(recap.collect([(1, "A")], {}, {}, []), {}, []))
+    assert "Palmarès" not in text and "Locations" not in text and "DeathLink" not in text
 
 
 def test_split_messages_respects_limit():

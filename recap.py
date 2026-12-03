@@ -64,9 +64,9 @@ def _percent(part: int, whole: int) -> int:
     return part * 100 // whole if whole else 0
 
 
-def format_recap(stats: list[SlotStats], total_deaths: int, hints: list[tuple[str, str, bool]],
+def format_recap(stats: list[SlotStats], deaths: dict[str, int], hints: list[tuple[str, str, bool]],
                  since: Optional[float] = None) -> list[str]:
-    """Lignes du récapitulatif."""
+    """Lignes du récapitulatif. deaths : {slot: morts}, y compris les slots non liés."""
     known = [s for s in stats if s.known]
     lines = ["# 🏁 Récapitulatif de la partie"]
     if since:
@@ -75,7 +75,7 @@ def format_recap(stats: list[SlotStats], total_deaths: int, hints: list[tuple[st
         checked, total = sum(s.checked for s in known), sum(s.total for s in known)
         lines.append(f"✅ Locations : **{checked}/{total}** ({_percent(checked, total)} %, hors release/collect)")
         lines.append(f"🏆 Objectifs atteints : **{sum(s.goal for s in known)}/{len(known)}**")
-    lines.append(f"💀 Morts : **{total_deaths}**")
+    lines.append(f"💀 Morts : **{sum(deaths.values())}**")
     lines.append(f"💡 Hints : **{len(hints)}**, dont {sum(h[2] for h in hints)} trouvé(s)")
 
     awards = []
@@ -86,6 +86,13 @@ def format_recap(stats: list[SlotStats], total_deaths: int, hints: list[tuple[st
             awards.append(f"{title} : {winners} — {best} {unit}")
     if awards:
         lines += ["", "## 🎖️ Palmarès", *awards]
+
+    if deaths:
+        owners = {s.slot: s.user_id for s in stats}
+        lines += ["", "## ☠️ Morts par DeathLink"]
+        for slot, count in sorted(deaths.items(), key=lambda d: (-d[1], d[0].lower())):
+            owner = f" (<@{owners[slot]}>)" if slot in owners else ""
+            lines.append(f"• **{slot}**{owner} : {count} mort(s)")
 
     lines += ["", "## 📊 Par slot"]
     for s in sorted(stats, key=lambda s: (-_percent(s.checked or 0, s.total or 0), s.slot.lower())):
