@@ -64,6 +64,7 @@ Restricted to the `@ArchipelagoAdmin` role.
 | `/unlink [slot]` | Removes a slot (the active one by default). |
 | `/slot [slot]` | With no argument: lists your slots (⭐ = active). With one: switches the active slot. |
 | `/status` | Shows the server configuration and the connection state of every linked slot (private reply, no passwords). |
+| `/recap` | Public summary of the game: checks, goals, deaths, hints, awards and per-slot stats (see below). |
 | `/hint [item] [slot]` | Requests a hint. With no item: shows your hint points. |
 | `/hint_location location [slot]` | Hint for a location in your world. |
 | `/items [filter] [filter_regex] [slot]` | Lists the game's items in columns. `filter`: contained text; `filter_regex`: regular expression (case-insensitive, e.g. `^Progressive\|Key$`). |
@@ -101,6 +102,10 @@ With `/apdeathlink channel:#deaths`, each DeathLink is announced in that channel
 The bot's connections carry the `DeathLink` tag to receive these events; it never sends one. At least one linked slot must be connected, and only deaths from players who enabled DeathLink in their game are seen.
 
 Deaths are counted per slot and for the whole game. The counters reset on a new seed or `/reset`; deaths that happen while the bot is disconnected are not counted.
+
+## Game recap
+
+`/recap` posts the statistics of the linked slots. Progress, goals and received items come from the Archipelago server: run it while the room is up, or at least without having restarted the bot since. Deaths and hints are only those the bot saw. "Items given" only counts items received by other linked slots. Locations checked and items received through `release` or `collect` are not counted, provided the bot was connected when it happened.
 
 ## Server logs
 

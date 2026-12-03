@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
+import recap
 from ap_client import APError, APManager, HintInfo, SlotConnection
 from storage import Store
 
@@ -33,7 +34,7 @@ class ArchipelagoBot(commands.Bot):
         intents = discord.Intents.default()
         intents.message_content = True  # pour les commandes "!hint"
         super().__init__(command_prefix="!", intents=intents)
-        self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death)
+        self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death, self.on_auto)
         self.log_queues: dict[int, list[str]] = {}
         self.seen_hints: set[tuple] = set()
         self.seen_deaths: deque[tuple] = deque(maxlen=200)
@@ -122,6 +123,10 @@ class ArchipelagoBot(commands.Bot):
         await self.wait_until_ready()
         while True:
             await asyncio.sleep(3)
+            try:
+                store.flush()
+            except OSError:
+                log.exception("Impossible d'enregistrer les données")
             for gid in list(self.log_queues):
                 try:
                     await self.flush_logs(gid)
@@ -173,12 +178,19 @@ class ArchipelagoBot(commands.Bot):
 
     async def on_seed(self, gid: int, seed: str):
         if store.set_seed(gid, seed):
-            log.info("Nouvelle partie sur le serveur %s : suivi des hints et compteur de morts remis à zéro", gid)
+            log.info("Nouvelle partie sur le serveur %s : suivi des hints et statistiques remis à zéro", gid)
             self.forget_hints(gid)
 
     def forget_hints(self, gid: int):
         """Vide la mémoire des hints déjà vus pour une guilde."""
         self.seen_hints = {k for k in self.seen_hints if k[0] != gid and not (k[0] == "found" and k[1] == gid)}
+
+    async def on_auto(self, gid: int, slot: str, location: int):
+        store.add_auto_location(gid, slot, location)
+
+    async def close(self):
+        store.flush()
+        await super().close()
 
     async def on_death(self, gid: int, slot: str, when: float | None, cause: str | None = None):
         key = (gid, slot, when)
@@ -640,6 +652,22 @@ async def status(interaction: discord.Interaction):
                      conn_state(bot.ap.get(gid, entry["slot"]))))
     await interaction.response.send_message(format_status(store.guild(gid), rows)[:2000], ephemeral=True,
                                             allowed_mentions=NO_MENTIONS)
+
+
+@bot.tree.command(name="recap", description="Affiche le récapitulatif et les statistiques de la partie")
+@app_commands.guild_only()
+async def recap_cmd(interaction: discord.Interaction):
+    gid = interaction.guild_id
+    links = [(uid, entry["slot"]) for uid, entry in store.entries(gid)]
+    if not links:
+        return await interaction.response.send_message("Aucun slot lié, pas de statistiques.", ephemeral=True)
+    await interaction.response.defer()
+    deaths, hints = store.deaths(gid), store.known_hints(gid)
+    conns = {slot: bot.ap.get(gid, slot) for _, slot in links}
+    stats = recap.collect(links, conns, deaths, hints, store.auto_locations(gid))
+    lines = recap.format_recap(stats, sum(deaths.values()), hints, store.guild(gid).get("seed_since"))
+    for text in recap.split_messages(lines):
+        await interaction.followup.send(text, allowed_mentions=NO_MENTIONS)
 
 
 # --- console Archipelago --------------------------------------------------------------------

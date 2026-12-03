@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY ap_client.py bot.py storage.py ./
+COPY ap_client.py bot.py recap.py storage.py ./
 
 # Utilisateur non-root ; /data est le volume qui contient data.json (mots de passe en clair : reste en 0600)
 RUN useradd --system --uid 1000 bot && mkdir /data && chown bot /data

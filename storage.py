@@ -5,6 +5,7 @@ Format : links[user_id] = {"active": "Alice", "slots": [{"slot": "Alice", "passw
 """
 import json
 import os
+import time
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -13,6 +14,7 @@ class Store:
     def __init__(self, path: str = "data.json"):
         self.path = Path(path)
         self.data: dict = {"guilds": {}}
+        self._dirty = False  # modifications en mémoire pas encore écrites (voir flush)
         if self.path.exists():
             self.data = json.loads(self.path.read_text())
         self._migrate()
@@ -30,6 +32,11 @@ class Store:
         tmp.write_text(json.dumps(self.data, indent=2))
         os.chmod(tmp, 0o600)  # contient des mots de passe
         tmp.replace(self.path)
+        self._dirty = False
+
+    def flush(self):
+        if self._dirty:
+            self._save()
 
     def guild(self, gid: int) -> dict:
         return self.data["guilds"].setdefault(
@@ -78,6 +85,19 @@ class Store:
         self._save()
         return deaths[slot], sum(deaths.values())
 
+    def deaths(self, gid: int) -> dict[str, int]:
+        return dict(self.guild(gid).get("deaths", {}))
+
+    def add_auto_location(self, gid: int, slot: str, location: int):
+        """Location cochée par release/collect. Écriture différée : il en arrive des centaines d'un coup."""
+        locations = self.guild(gid).setdefault("auto", {}).setdefault(slot, {})
+        if str(location) not in locations:
+            locations[str(location)] = 1
+            self._dirty = True
+
+    def auto_locations(self, gid: int) -> set[tuple[str, int]]:
+        return {(slot, int(loc)) for slot, locs in self.guild(gid).get("auto", {}).items() for loc in locs}
+
     # --- forum des hints ---------------------------------------------
 
     def forum_of(self, gid: int) -> Optional[int]:
@@ -104,16 +124,17 @@ class Store:
     # --- messages de hints (pour barrer ceux qui sont validés) -----------
 
     def set_seed(self, gid: int, seed: str) -> bool:
-        """Mémorise la seed de la partie. Si elle a changé, oublie le suivi des hints et les morts, et renvoie True."""
+        """Mémorise la seed de la partie. Si elle a changé, oublie le suivi des hints et les stats, et renvoie True."""
         g = self.guild(gid)
         old = g.get("seed")
         if old == seed:
             return False
-        g["seed"] = seed
+        g["seed"], g["seed_since"] = seed, time.time()
         if old:
             g.pop("hint_messages", None)
             g.pop("hint_found", None)
             g.pop("deaths", None)
+            g.pop("auto", None)
         self._save()
         return bool(old)
 
@@ -139,6 +160,13 @@ class Store:
         if refs and isinstance(refs[0], int):  # ancien format : un seul [salon, message]
             refs = [refs]
         return [tuple(r) for r in refs]
+
+    def known_hints(self, gid: int) -> list[tuple[str, str, bool]]:
+        """(receveur, possesseur, trouvé) pour chaque hint posté ou validé pendant la partie."""
+        g = self.guild(gid)
+        found = set(g.get("hint_found", []))
+        keys = found | set(g.get("hint_messages", {}))
+        return [(*key.split("\x1f")[:2], key in found) for key in sorted(keys)]
 
     # --- liens --------------------------------------------------------
 

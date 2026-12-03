@@ -57,6 +57,7 @@ LogCallback = Callable[["SlotConnection", dict, str], Awaitable[None]]  # (conne
 SeedCallback = Callable[["SlotConnection", str], Awaitable[None]]  # (connexion, nom de la seed)
 # (connexion, slot mort, horodatage, cause)
 DeathCallback = Callable[["SlotConnection", str, Optional[float], Optional[str]], Awaitable[None]]
+AutoCallback = Callable[["SlotConnection", str, int], Awaitable[None]]  # (connexion, slot du monde, location)
 # Types de messages du serveur relayés comme "logs" (les hints ont leur propre circuit)
 LOG_TYPES = {"ItemSend", "ItemCheat", "Join", "Part", "Goal", "Chat", "ServerChat", "Release", "Collect", "Countdown"}
 
@@ -64,7 +65,8 @@ LOG_TYPES = {"ItemSend", "ItemCheat", "Join", "Part", "Goal", "Chat", "ServerCha
 class SlotConnection:
     def __init__(self, host: str, slot: str, password: Optional[str], datapackage: DataPackage,
                  on_hint: HintCallback, on_log: Optional[LogCallback] = None,
-                 on_seed: Optional[SeedCallback] = None, on_death: Optional[DeathCallback] = None):
+                 on_seed: Optional[SeedCallback] = None, on_death: Optional[DeathCallback] = None,
+                 on_auto: Optional[AutoCallback] = None):
         self.host = host
         self.slot = slot
         self.password = password or None
@@ -73,6 +75,9 @@ class SlotConnection:
         self.on_log = on_log
         self.on_seed = on_seed
         self.on_death = on_death
+        self.on_auto = on_auto
+        self._released: set[int] = set()  # slots ayant fait un release pendant cette session
+        self._collected: set[int] = set()  # slots ayant fait un collect pendant cette session
 
         self.ws = None
         self.ready = asyncio.Event()  # posé dès qu'on sait si la connexion marche ou non
@@ -84,6 +89,12 @@ class SlotConnection:
         self._hinted_items: set[int] = set()  # items (de ce slot) pour lesquels un hint existe
         self._hinted_locations: set[int] = set()  # locations (de ce slot) pour lesquelles un hint existe
         self._received: list[int] = []  # ids des items reçus par ce slot, dans l'ordre
+        self.received_items: list[dict] = []  # les mêmes, complets (item, location, player, flags)
+        self.checked: set[int] = set()  # locations cochées dans le monde de ce slot
+        self.location_count = 0
+        self.goal = False
+        self.has_stats = False  # vrai après une connexion réussie ; les valeurs restent lisibles après une coupure
+        self._status_key: Optional[str] = None
         self.slot_names: dict[int, str] = {}
         self.slot_aliases: dict[int, str] = {}
         self.slot_game: dict[int, str] = {}
@@ -199,12 +210,17 @@ class SlotConnection:
         elif cmd == "Connected":
             self.team = pkt["team"]
             self.my_slot = pkt["slot"]
-            self._received = []  # le serveur renvoie tout l'inventaire après Connected
+            self._received, self.received_items = [], []  # le serveur renvoie tout l'inventaire après Connected
+            self.checked = set(pkt.get("checked_locations", []))
+            self.location_count = len(self.checked) + len(pkt.get("missing_locations", []))
+            self.goal, self.has_stats = False, True
+            self._released, self._collected = set(), set()
             self._hinted_items, self._hinted_locations = set(), set()
             # hints existants (y compris ceux créés hors Discord) + notifications des changements
             self._hints_key = f"_read_hints_{self.team}_{self.my_slot}"
-            await self._send({"cmd": "Get", "keys": [self._hints_key]},
-                             {"cmd": "SetNotify", "keys": [self._hints_key]})
+            self._status_key = f"_read_client_status_{self.team}_{self.my_slot}"  # pour savoir si l'objectif est atteint
+            keys = [self._hints_key, self._status_key]
+            await self._send({"cmd": "Get", "keys": keys}, {"cmd": "SetNotify", "keys": keys})
             for p in pkt["players"]:
                 if p["team"] == self.team:
                     self.slot_names[p["slot"]] = p["name"]
@@ -216,16 +232,24 @@ class SlotConnection:
             log.info("[%s] connecté à %s", self.slot, self.host)
         elif cmd == "ConnectionRefused":
             raise APError("Connexion refusée : " + ", ".join(pkt.get("errors", ["?"])))
+        elif cmd == "RoomUpdate":
+            self.checked.update(pkt.get("checked_locations", []))
         elif cmd == "Retrieved":
+            if self._status_key in pkt.get("keys", {}):
+                self._set_status(pkt["keys"][self._status_key])
             if self._hints_key in pkt.get("keys", {}):
                 await self._set_hints(pkt["keys"][self._hints_key])
         elif cmd == "SetReply":
+            if pkt.get("key") == self._status_key:
+                self._set_status(pkt.get("value"))
             if pkt.get("key") == self._hints_key:
                 await self._set_hints(pkt.get("value"))
         elif cmd == "ReceivedItems":
             if pkt["index"] == 0:
+                self.received_items = list(pkt["items"])
                 self._received = [i["item"] for i in pkt["items"]]
             elif pkt["index"] == len(self._received):
+                self.received_items += pkt["items"]
                 self._received += [i["item"] for i in pkt["items"]]
             else:  # on a raté des paquets : on redemande tout
                 await self._send({"cmd": "Sync"})
@@ -244,6 +268,9 @@ class SlotConnection:
             await self.on_death(self, source, data.get("time"), data.get("cause"))
         except Exception:  # noqa: BLE001
             log.exception("on_death a échoué")
+
+    def _set_status(self, status):
+        self.goal = status == 30  # ClientStatus.CLIENT_GOAL
 
     def _hint_info(self, recv: int, finder: int, item_id: int, location_id: int, found: bool) -> HintInfo:
         return HintInfo(
@@ -320,6 +347,7 @@ class SlotConnection:
                 await self.on_log(self, pkt, self.render(pkt["data"]))
             except Exception:  # noqa: BLE001
                 log.exception("on_log a échoué")
+        await self._track_auto(pkt)
         # Sorties de commandes ; Release/Collect/Countdown sont diffusées à tous mais sont aussi la réponse
         if ptype in ("CommandResult", "Countdown", "Release", "Collect") and self._capture is not None:
             self._capture.append(self.render(pkt["data"]))
@@ -333,6 +361,22 @@ class SlotConnection:
                 await self.on_hint(self, info)
             except Exception:  # noqa: BLE001
                 log.exception("on_hint a échoué")
+
+    async def _track_auto(self, pkt: dict):
+        """Repère les locations cochées par un release ou un collect, et non en jouant.
+
+        Le serveur annonce le release/collect puis envoie un "ItemSend" par location concernée."""
+        ptype = pkt.get("type")
+        if ptype in ("Release", "Collect") and pkt.get("team", self.team) == self.team:
+            (self._released if ptype == "Release" else self._collected).add(pkt.get("slot"))
+        elif ptype == "ItemSend" and self.on_auto:
+            item = pkt["item"]
+            finder = item["player"]
+            if finder in self._released or pkt["receiving"] in self._collected:
+                try:
+                    await self.on_auto(self, self.slot_names.get(finder, f"Slot {finder}"), item["location"])
+                except Exception:  # noqa: BLE001
+                    log.exception("on_auto a échoué")
 
     # --- API ----------------------------------------------------------
 
@@ -359,11 +403,13 @@ class APManager:
     def __init__(self, on_hint: Callable[[int, SlotConnection, HintInfo], Awaitable[None]],
                  on_log: Optional[Callable[[int, SlotConnection, dict, str], Awaitable[None]]] = None,
                  on_seed: Optional[Callable[[int, str], Awaitable[None]]] = None,
-                 on_death: Optional[Callable[[int, str, Optional[float], Optional[str]], Awaitable[None]]] = None):
+                 on_death: Optional[Callable[[int, str, Optional[float], Optional[str]], Awaitable[None]]] = None,
+                 on_auto: Optional[Callable[[int, str, int], Awaitable[None]]] = None):
         self._on_hint = on_hint
         self._on_log = on_log
         self._on_seed = on_seed
         self._on_death = on_death
+        self._on_auto = on_auto
         self.conns: dict[tuple[int, str], SlotConnection] = {}
         self.datapackages: dict[str, DataPackage] = {}
 
@@ -417,8 +463,12 @@ class APManager:
             if self._on_death:
                 await self._on_death(guild_id, source, when, cause)
 
+        async def auto_cb(conn: SlotConnection, finder: str, location: int):
+            if self._on_auto:
+                await self._on_auto(guild_id, finder, location)
+
         conn = SlotConnection(host, slot, password, self.datapackages.setdefault(host, DataPackage()),
-                              cb, log_cb, seed_cb, death_cb)
+                              cb, log_cb, seed_cb, death_cb, auto_cb)
         conn.start()
         return conn
 
