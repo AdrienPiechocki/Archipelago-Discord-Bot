@@ -656,6 +656,7 @@ async def status(interaction: discord.Interaction):
 
 @bot.tree.command(name="recap", description="Affiche le récapitulatif et les statistiques de la partie")
 @app_commands.guild_only()
+@archipelago_admin()
 async def recap_cmd(interaction: discord.Interaction):
     gid = interaction.guild_id
     links = [(uid, entry["slot"]) for uid, entry in store.entries(gid)]

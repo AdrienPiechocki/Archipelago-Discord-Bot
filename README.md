@@ -51,6 +51,7 @@ Restricted to the `@ArchipelagoAdmin` role.
 | `/aplogs [channel] [items]` | Relays server messages to a channel. `items`: important only (default), all, or none. With no channel: disables it. |
 | `/apdeathlink [channel]` | Announces DeathLinks in a dedicated channel (see below). With no argument: disables it. |
 | `/aproom [url]` | Restarts the room if it stops (see below). With no argument: disables it. |
+| `/recap` | Public summary of the game: checks, goals, deaths, hints, awards and per-slot stats (see below). |
 | `/reset [confirm]` | Wipes this server's config, all links and hint tracking (disconnects every slot). Requires `confirm:yes`. Irreversible. |
 | `/ap !admin …` | Archipelago server administration commands (private reply). |
 
@@ -64,7 +65,6 @@ Restricted to the `@ArchipelagoAdmin` role.
 | `/unlink [slot]` | Removes a slot (the active one by default). |
 | `/slot [slot]` | With no argument: lists your slots (⭐ = active). With one: switches the active slot. |
 | `/status` | Shows the server configuration and the connection state of every linked slot (private reply, no passwords). |
-| `/recap` | Public summary of the game: checks, goals, deaths, hints, awards and per-slot stats (see below). |
 | `/hint [item] [slot]` | Requests a hint. With no item: shows your hint points. |
 | `/hint_location location [slot]` | Hint for a location in your world. |
 | `/items [filter] [filter_regex] [slot]` | Lists the game's items in columns. `filter`: contained text; `filter_regex`: regular expression (case-insensitive, e.g. `^Progressive\|Key$`). |

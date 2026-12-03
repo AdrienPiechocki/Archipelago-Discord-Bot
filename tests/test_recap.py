@@ -89,3 +89,8 @@ def test_release_and_collect_are_not_counted(monkeypatch, tmp_path):
     auto = Store(str(tmp_path / "data.json")).auto_locations(1)
     a = recap.collect([(10, "Alice")], {"Alice": alice}, {}, [], auto)[0]
     assert (a.checked, a.total, a.received) == (2, 4, 1)
+
+
+def test_recap_is_admin_only():
+    import bot
+    assert bot.recap_cmd.checks
