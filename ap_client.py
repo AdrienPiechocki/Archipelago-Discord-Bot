@@ -184,7 +184,8 @@ class SlotConnection:
         await self._send({
             "cmd": "Connect", "password": self.password, "name": self.slot,
             "version": {**self._version, "class": "Version"},
-            "tags": ["TextOnly", "DeathLink"],  # DeathLink : pour être averti des morts "items_handling": 0b111, "uuid": uuid.uuid4().hex,
+            "tags": ["TextOnly", "DeathLink"],  # DeathLink : pour être averti des morts
+            "items_handling": 0b111, "uuid": uuid.uuid4().hex,
             "game": "", "slot_data": False,
         })
 

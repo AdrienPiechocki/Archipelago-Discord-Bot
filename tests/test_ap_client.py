@@ -152,3 +152,20 @@ def test_deathlink_bounce_resolves_slot_name(source):
 
     asyncio.run(run())
     assert deaths == [("Alice", 2.5, "lave")]
+
+
+def test_connect_packet_has_all_required_fields(monkeypatch):
+    sent = []
+
+    async def send(*packets):
+        sent.extend(packets)
+
+    async def run():
+        conn = make_conn()
+        monkeypatch.setattr(conn, "_send", send)
+        await conn._connect_packet()
+
+    asyncio.run(run())
+    packet = sent[0]
+    assert {"cmd", "password", "name", "version", "tags", "items_handling", "uuid", "game", "slot_data"} <= set(packet)
+    assert packet["items_handling"] == 0b111 and "DeathLink" in packet["tags"]
