@@ -11,6 +11,7 @@ from storage import Store
 G = 1
 HINT = HintInfo("Alice", "Bob", "Sword", "Chest", False)
 KEY = ("Alice", "Bob", "Sword", "Chest")
+FIRST = "\n-# Mort n°1 pour ce slot · 1 au total dans la partie"
 
 
 class FakeChannel:
@@ -134,7 +135,7 @@ def test_deathlink_announced_once(client, store, monkeypatch, linked, who):
         await client.on_death(G, "Alice", 1.0)  # reçu par une autre connexion
 
     asyncio.run(run())
-    assert client.channel.sent == [f"💀 {who} est tombé"]
+    assert client.channel.sent == [f"💀 {who} est tombé" + FIRST]
 
 
 def test_deathlink_disabled(client, store):
@@ -148,9 +149,28 @@ def test_deathlink_cause(client, store, monkeypatch, cause, suffix):
     monkeypatch.setattr(bot, "DEATH_MESSAGES", ["{who} est tombé"])
     store.set_deathlink_channel(G, 5)
     asyncio.run(client.on_death(G, "Alice", 1.0, cause))
-    assert client.channel.sent == ["💀 **Alice** est tombé" + suffix]
+    assert client.channel.sent == ["💀 **Alice** est tombé" + suffix + FIRST]
 
 
 def test_death_messages_all_name_the_player():
     for message in bot.DEATH_MESSAGES:
         assert "<@42>" in message.format(who="<@42>")
+
+
+def test_death_counter(client, store):
+    store.set_deathlink_channel(G, 5)
+
+    async def run():
+        await client.on_seed(G, "first")
+        await client.on_death(G, "Alice", 1.0)
+        await client.on_death(G, "Bob", 2.0)
+        await client.on_death(G, "Alice", 3.0)
+        await client.on_death(G, "Alice", 3.0)  # doublon : pas compté
+        await client.on_seed(G, "second")
+        await client.on_death(G, "Alice", 4.0)
+
+    asyncio.run(run())
+    footers = [m.splitlines()[-1] for m in client.channel.sent]
+    assert footers[2] == "-# Mort n°2 pour ce slot · 3 au total dans la partie"
+    assert footers[3] == FIRST.strip()
+    assert len(footers) == 4

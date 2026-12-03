@@ -173,7 +173,7 @@ class ArchipelagoBot(commands.Bot):
 
     async def on_seed(self, gid: int, seed: str):
         if store.set_seed(gid, seed):
-            log.info("Nouvelle partie sur le serveur %s : suivi des hints remis à zéro", gid)
+            log.info("Nouvelle partie sur le serveur %s : suivi des hints et compteur de morts remis à zéro", gid)
             self.forget_hints(gid)
 
     def forget_hints(self, gid: int):
@@ -181,13 +181,14 @@ class ArchipelagoBot(commands.Bot):
         self.seen_hints = {k for k in self.seen_hints if k[0] != gid and not (k[0] == "found" and k[1] == gid)}
 
     async def on_death(self, gid: int, slot: str, when: float | None, cause: str | None = None):
-        channel_id = store.deathlink_channel(gid)
-        if not channel_id:
-            return
         key = (gid, slot, when)
         if key in self.seen_deaths:  # chaque connexion de slot reçoit le même DeathLink
             return
         self.seen_deaths.append(key)
+        own, total = store.add_death(gid, slot)  # compté même sans salon configuré
+        channel_id = store.deathlink_channel(gid)
+        if not channel_id:
+            return
         channel = self.get_channel(channel_id)
         if channel is None:
             log.warning("Salon DeathLink %s introuvable (supprimé ? permissions ?)", channel_id)
@@ -200,6 +201,7 @@ class ArchipelagoBot(commands.Bot):
         text = "💀 " + random.choice(DEATH_MESSAGES).format(who=who)
         if cause and cause.strip():  # facultative, texte libre fourni par le jeu : tenue sur une ligne et bornée
             text += f"\n> {discord.utils.escape_markdown(' '.join(cause.split())[:500])}"
+        text += f"\n-# Mort n°{own} pour ce slot · {total} au total dans la partie"
         try:
             await channel.send(text, allowed_mentions=mentions)
         except discord.DiscordException:

@@ -85,7 +85,7 @@ When a hint is created, the bot posts it with a ping for the player who receives
 - **Found hint** (the location is checked): the message is struck through and marked ✅. Hints found while the bot was stopped are struck through at restart.
 - The reply to `/hint` repeats the hint message with a link to the exact forum message, or "✅ Item already found" if the location is already checked.
 - A hint that has already been posted is never reposted (for example "Hint was previously used, no points deducted.").
-- When the server reports a different seed (new game), hint tracking is reset automatically; links and forum posts are kept.
+- When the server reports a different seed (new game), hint tracking and death counters are reset automatically; links and forum posts are kept.
 - If posting a hint fails (missing channel, permissions), it is posted the next time the server sends it again (for example by rerunning `/hint`).
 
 ## DeathLink
@@ -95,9 +95,12 @@ With `/apdeathlink channel:#deaths`, each DeathLink is announced in that channel
 ```
 💀 @player est mort, la honte !
 > player fell into the lava
+-# Mort n°3 pour ce slot · 12 au total dans la partie
 ```
 
 The bot's connections carry the `DeathLink` tag to receive these events; it never sends one. At least one linked slot must be connected, and only deaths from players who enabled DeathLink in their game are seen.
+
+Deaths are counted per slot and for the whole game. The counters reset on a new seed or `/reset`; deaths that happen while the bot is disconnected are not counted.
 
 ## Server logs
 

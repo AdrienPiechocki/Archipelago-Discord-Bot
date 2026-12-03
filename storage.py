@@ -71,6 +71,13 @@ class Store:
         self.guild(gid)["deathlink_channel"] = channel_id
         self._save()
 
+    def add_death(self, gid: int, slot: str) -> tuple[int, int]:
+        """Compte une mort ; renvoie (morts de ce slot, morts de tous les slots) pour la partie en cours."""
+        deaths = self.guild(gid).setdefault("deaths", {})
+        deaths[slot] = deaths.get(slot, 0) + 1
+        self._save()
+        return deaths[slot], sum(deaths.values())
+
     # --- forum des hints ---------------------------------------------
 
     def forum_of(self, gid: int) -> Optional[int]:
@@ -97,7 +104,7 @@ class Store:
     # --- messages de hints (pour barrer ceux qui sont validés) -----------
 
     def set_seed(self, gid: int, seed: str) -> bool:
-        """Mémorise la seed de la partie. Si elle a changé, oublie le suivi des hints et renvoie True."""
+        """Mémorise la seed de la partie. Si elle a changé, oublie le suivi des hints et les morts, et renvoie True."""
         g = self.guild(gid)
         old = g.get("seed")
         if old == seed:
@@ -106,6 +113,7 @@ class Store:
         if old:
             g.pop("hint_messages", None)
             g.pop("hint_found", None)
+            g.pop("deaths", None)
         self._save()
         return bool(old)
 
