@@ -1,7 +1,7 @@
 """Fichiers envoyés par les joueurs : validation et rangement sur disque.
 
 Rien ici n'exécute le contenu d'un APWORLD : on lit seulement l'index du zip et son manifeste.
-Les métadonnées sont dans data.json (voir Store), les fichiers dans <racine>/<guilde>/{yaml,pending,approved}/.
+Les métadonnées sont dans data.json (voir Store), les fichiers dans <racine>/<guilde>/{yaml,apworld}/.
 """
 import hashlib
 import io
@@ -21,7 +21,6 @@ from storage import Store
 MAX_YAML_SIZE = 256 * 1024
 MAX_APWORLD_SIZE = 50 * 1024 * 1024
 MAX_MANIFEST_SIZE = 64 * 1024
-MAX_PENDING_PER_USER = 10
 
 
 class UploadError(Exception):
@@ -110,6 +109,26 @@ class Library:
     def __init__(self, store: Store, root: Path):
         self.store = store
         self.root = Path(root)
+        self._migrate()
+
+    def _migrate(self):
+        """Ancien format avec validation admin : APWORLD rangés en "approved" et "pending"."""
+        changed = False
+        for gid in self.store.guild_ids():
+            guild = self.store.guild(gid)
+            for state in ("approved", "pending"):  # un envoi en attente est plus récent que la version validée
+                for name, meta in guild.pop(f"apworlds_{state}", {}).items():
+                    changed = True
+                    current = self.apworlds(gid).get(name)
+                    source = self.root / str(gid) / state / f"{name}.apworld"
+                    if source.is_file() and (not current or current["owner"] == meta["owner"]):
+                        source.replace(self.apworld_path(gid, name))
+                        self.apworlds(gid)[name] = meta
+            for meta in guild.get("yamls", {}).values():
+                if meta["status"] == "waiting":
+                    meta["status"], changed = "unchecked", True
+        if changed:
+            self.store.save()
 
     def _dir(self, gid: int, kind: str) -> Path:
         path = self.root / str(int(gid)) / kind
@@ -165,56 +184,39 @@ class Library:
 
     # --- APWORLD ------------------------------------------------------
 
-    def apworlds(self, gid: int, state: str) -> dict[str, dict]:
-        """state : "pending" (en attente de validation) ou "approved"."""
-        return self.store.uploads(gid, f"apworlds_{state}")
+    def apworlds(self, gid: int) -> dict[str, dict]:
+        return self.store.uploads(gid, "apworlds")
 
-    def apworld_path(self, gid: int, state: str, name: str) -> Path:
-        return self._dir(gid, state) / f"{name}.apworld"
+    def apworld_path(self, gid: int, name: str) -> Path:
+        return self._dir(gid, "apworld") / f"{name}.apworld"
 
-    def approved_paths(self, gid: int) -> list[Path]:
-        return [self.apworld_path(gid, "approved", n) for n in sorted(self.apworlds(gid, "approved"))]
+    def apworld_paths(self, gid: int) -> list[Path]:
+        return [self.apworld_path(gid, n) for n in sorted(self.apworlds(gid))]
 
-    def add_apworld(self, gid: int, uid: int, filename: str, data: bytes) -> tuple[str, dict]:
-        """Met un APWORLD en attente ; il n'est jamais utilisé avant `approve`."""
+    def add_apworld(self, gid: int, uid: int, filename: str, data: bytes, admin: bool = False) -> tuple[str, dict]:
+        """Enregistre un APWORLD, utilisé dès la génération suivante.
+
+        Seul celui qui l'a envoyé (ou un admin) peut le remplacer."""
         name = apworld_name(filename)
         game = inspect_apworld(name, data)
-        sha = digest(data)
-        if self.apworlds(gid, "approved").get(name, {}).get("sha") == sha:
-            raise UploadError("Cette version exacte est déjà validée.")
-        pending = self.apworlds(gid, "pending")
-        old = pending.get(name)
-        if old and old["owner"] != uid:
-            raise UploadError(f"Un `{name}.apworld` envoyé par <@{old['owner']}> attend déjà une validation.")
-        if not old and sum(m["owner"] == uid for m in pending.values()) >= MAX_PENDING_PER_USER:
-            raise UploadError("Tu as trop d'APWORLD en attente de validation.")
-        self.apworld_path(gid, "pending", name).write_bytes(data)
-        pending[name] = {"owner": uid, "game": game, "sha": sha, "size": len(data), "time": time.time()}
+        old = self.apworlds(gid).get(name)
+        if old and old["owner"] != uid and not admin:
+            raise UploadError(f"`{name}.apworld` a déjà été envoyé par <@{old['owner']}> : "
+                              "seul son auteur ou un admin peut le remplacer.")
+        self.apworld_path(gid, name).write_bytes(data)
+        meta = {"owner": old["owner"] if old else uid, "game": game, "sha": digest(data), "size": len(data),
+                "time": time.time()}
+        self.apworlds(gid)[name] = meta
         self.store.save()
-        return name, pending[name]
+        return name, meta
 
-    def approve(self, gid: int, name: str, sha_prefix: str) -> dict:
-        """Valide la version dont l'empreinte commence par `sha_prefix` : celle que l'admin a choisie, pas une autre."""
-        pending = self.apworlds(gid, "pending")
-        meta = pending.get(name)
-        if not meta:
-            raise UploadError("Aucun APWORLD de ce nom en attente.")
-        source = self.apworld_path(gid, "pending", name)
-        if len(sha_prefix) < 12 or not meta["sha"].startswith(sha_prefix) or digest(source.read_bytes()) != meta["sha"]:
-            raise UploadError("Le fichier a changé depuis : choisis-le de nouveau dans la liste.")
-        source.replace(self.apworld_path(gid, "approved", name))
-        self.apworlds(gid, "approved")[name] = pending.pop(name)
-        self.store.save()
-        return meta
-
-    def remove_apworld(self, gid: int, state: str, name: str) -> Optional[dict]:
-        meta = self.apworlds(gid, state).pop(name, None)
+    def remove_apworld(self, gid: int, name: str) -> Optional[dict]:
+        meta = self.apworlds(gid).pop(name, None)
         if meta:
-            self.apworld_path(gid, state, name).unlink(missing_ok=True)
+            self.apworld_path(gid, name).unlink(missing_ok=True)
             # les résultats qui dépendaient de ce fichier ne valent plus
             for yaml_meta in self.yamls(gid).values():
-                affected = not meta["game"] or meta["game"] in yaml_meta["games"]
-                if affected and (state == "approved" or yaml_meta["status"] == "waiting"):
+                if not meta["game"] or meta["game"] in yaml_meta["games"]:
                     yaml_meta["status"] = "unchecked"
             self.store.save()
         return meta

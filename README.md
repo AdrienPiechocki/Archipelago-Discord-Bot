@@ -120,16 +120,14 @@ Players send their files to the bot, which tests that they generate. Requires Do
 |---|---|---|
 | `/yaml send file` | everyone | Saves your YAML (same file name = replaced) and test-generates it alone. Errors are returned privately with the full log. |
 | `/yaml check file` · `/yaml remove file` | owner or admin | Reruns the test / removes the file. |
-| `/participants` | everyone | Public list of players and their games (from the submitted YAMLs), with the number of players, games and distinct titles, each YAML's test result (✅ ❌ ⏳ ❔) and the state of the matching APWORLD (approved / pending, recognized by the game named in its manifest). |
-| `/yaml list` | everyone | All submitted YAMLs: ✅ generates · ❌ fails · ⏳ waiting for an APWORLD approval · ❔ not checked. |
-| `/apworld send file` | everyone | Submits a custom world. It is **not used** until an admin approves it. |
-| `/apworld list` | everyone | Approved and pending APWORLDs. |
-| `/apworld get file` | admin | Downloads a pending APWORLD to inspect it. |
-| `/apworld approve file` · `/apworld reject file` | admin | Approves (the affected YAMLs are then re-checked: results are posted in the `/apserver` channel, or where the command was run if none is set, and summarized to the admin) or deletes it. |
-| `/apworld remove name` | admin | Deletes an approved APWORLD. |
+| `/participants` | everyone | Public list of players and their games (from the submitted YAMLs), with the number of players, games and distinct titles, each YAML's test result (✅ ❌ ❔) and whether a matching APWORLD was submitted (recognized by the game named in its manifest). |
+| `/yaml list` | everyone | All submitted YAMLs: ✅ generates · ❌ fails · ❔ not checked. |
+| `/apworld send file` | everyone | Submits a custom world, **used immediately**. The affected YAMLs are re-checked: results are posted in the `/apserver` channel (or where the command was run) and summarized to the sender. Only its author or an admin can replace it. |
+| `/apworld list` | everyone | Submitted APWORLDs. |
+| `/apworld remove name` | author or admin | Deletes an APWORLD. |
 | `/generate` | admin | Generates the multiworld with all submitted YAMLs and sends the zip privately (**it contains the spoiler log**). Upload it to <https://archipelago.gg/uploads>, then `/apserver`. |
 
-Limits: YAML 256 KB, APWORLD 50 MB, 10 pending APWORLDs per player (no limit on YAMLs). Slot names must be unique. A zip too large for Discord stays in `uploads/<server id>/last_generation.zip` (`docker compose cp bot:/data/uploads/<server id>/last_generation.zip .`). `/reset` deletes the uploaded files.
+Limits: YAML 256 KB, APWORLD 50 MB, no limit on the number of files. Slot names must be unique. A zip too large for Discord stays in `uploads/<server id>/last_generation.zip` (`docker compose cp bot:/data/uploads/<server id>/last_generation.zip .`). `/reset` deletes the uploaded files.
 
 The single-YAML test runs the fill only (`--skip_output`): no output files, so no ROM needed. It can pass while the full `/generate` fails. For games that need a base ROM, `/generate` requires it: uncomment the `./roms` volume in `docker-compose.yml` and put the ROMs there under the file names Archipelago expects. An APWORLD needing Python packages that Archipelago doesn't ship won't load (add them in `Dockerfile.generator`).
 
@@ -137,12 +135,11 @@ The Archipelago version is set by `AP_VERSION` in `.env` (default 0.6.8); after 
 
 ### Security
 
-An APWORLD is **arbitrary Python code**. Two protections, keep both:
+An APWORLD is **arbitrary Python code**, and there is no review: **anyone who can use the bot's commands can run code on the machine hosting it.** Only use this on a server where you trust every member (you can restrict `/apworld` in Discord: Server settings → Integrations → the bot).
 
-1. **Admin approval** of the exact file (identified by its hash). Only approve worlds from sources you trust.
-2. **Isolation**: generation runs in the `generator` container, with no network, a read-only filesystem, no capabilities, and no access to the bot token or `data.json`. It only shares two folders with the bot for requests and results.
+The only protection is **isolation**: generation runs in the `generator` container, with no network, a read-only filesystem, no capabilities, and no access to the bot token or `data.json`. It only shares two folders with the bot for requests and results. Do not loosen it.
 
-This limits the damage but is not a guarantee: a malicious approved APWORLD can still read the other submitted YAMLs, falsify generation results or exploit a container vulnerability. Never run `worker.py` directly on your machine with files you don't trust.
+This limits the damage but is not a guarantee: a malicious APWORLD can still read the other submitted YAMLs, falsify check results or the zip produced by `/generate`, leave a process running in the generator until it is restarted, or exploit a container vulnerability. If in doubt: `/apworld remove`, then `docker compose restart generator`. Never run `worker.py` directly on your machine.
 
 ## Server logs
 

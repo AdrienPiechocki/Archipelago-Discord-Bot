@@ -22,15 +22,11 @@ def cog(tmp_path, result):
     return Uploads(botmod.bot, Library(Store(str(tmp_path / "d.json")), tmp_path / "up"), FakeRunner(result))
 
 
-def test_yaml_waits_for_pending_apworld(tmp_path):
-    c = cog(tmp_path, Result(ok=True))
+def test_unknown_game_suggests_apworld(tmp_path):
+    c = cog(tmp_path, Result(ok=False, error="Exception: No world found to handle game My Quest."))
     key = c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
-    _, meta = c.library.add_apworld(1, 10, "quest.apworld", apworld())
     text, _ = asyncio.run(c.check_yaml(1, key))
-    assert text.startswith("⏳") and c.runner.calls == 0
-    c.library.approve(1, "quest", meta["sha"][:12])
-    text, _ = asyncio.run(c.check_yaml(1, key))
-    assert text.startswith("✅") and c.library.yamls(1)[key]["status"] == "ok"
+    assert "/apworld send" in text
 
 
 def test_yaml_failure(tmp_path):
@@ -81,29 +77,22 @@ class Recorder:
         pass
 
 
-def test_approve_checks_yamls_without_configured_channel(tmp_path):
+def test_recheck_posts_without_configured_channel(tmp_path):
     c = cog(tmp_path, Result(ok=True))
-    c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
-    _, meta = c.library.add_apworld(1, 10, "quest.apworld", apworld())
+    key = c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
     interaction = Recorder()
     interaction.channel = channel = Recorder()
-    asyncio.run(c.apworld_approve.callback(c, interaction, f"quest:{meta['sha'][:12]}"))
-    assert c.runner.calls == 1
+    asyncio.run(c.recheck(interaction, [key]))
     assert any(t.startswith("<@10> ✅") for t in channel.sent)
     assert "Vérification terminée" in interaction.sent[-1] and "✅" in interaction.sent[-1]
 
 
-def test_participants_shows_validity_and_apworld_state(tmp_path):
+def test_participants_shows_validity_and_apworld(tmp_path):
     c = cog(tmp_path, Result(ok=True))
     key = c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
-    _, meta = c.library.add_apworld(1, 10, "quest.apworld", apworld())
+    c.library.add_apworld(1, 10, "quest.apworld", apworld())
     asyncio.run(c.check_yaml(1, key))
-    text = "\n".join(format_participants(c.library.worlds(1), pending={"My Quest"}))
-    assert "-# YAML : ⏳ test en attente de l'APWORLD ┃ APWORLD : 📦 à approuver" in text
-    assert "YAML : ⏳ 1 test en attente de l'APWORLD" in text
-    c.library.approve(1, "quest", meta["sha"][:12])
-    asyncio.run(c.check_yaml(1, key))
-    text = "\n".join(format_participants(c.library.worlds(1), approved={"My Quest"}))
-    assert "▫️ **My Quest** — A\n-# YAML : ✅ génération réussie ┃ APWORLD : 📦 approuvé" in text
-    c.library.remove_apworld(1, "approved", "quest")
+    text = "\n".join(format_participants(c.library.worlds(1), {"My Quest"}))
+    assert "▫️ **My Quest** — A\n-# YAML : ✅ génération réussie ┃ APWORLD : 📦 envoyé" in text
+    c.library.remove_apworld(1, "quest")
     assert c.library.yamls(1)[key]["status"] == "unchecked"
