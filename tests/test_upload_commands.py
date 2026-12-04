@@ -63,3 +63,30 @@ def test_participants_counts_each_world(tmp_path):
     assert text.startswith("**2 joueurs · 4 jeux** (2 titres différents)")
     assert "<@10> (2 jeux)\n▫️ **Celeste** — A\n▫️ **Hollow Knight** — B" in text
     assert "**Celeste ou Doom** — D" in text
+
+
+class Recorder:
+    """Faux salon / interaction : garde les messages envoyés."""
+    id = 5
+
+    def __init__(self):
+        self.sent = []
+        self.channel, self.followup, self.response, self.guild_id = None, self, self, 1
+
+    async def send(self, text, **kwargs):
+        self.sent.append(text)
+
+    async def defer(self, **kwargs):
+        pass
+
+
+def test_approve_checks_yamls_without_configured_channel(tmp_path):
+    c = cog(tmp_path, Result(ok=True))
+    c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
+    _, meta = c.library.add_apworld(1, 10, "quest.apworld", apworld())
+    interaction = Recorder()
+    interaction.channel = channel = Recorder()
+    asyncio.run(c.apworld_approve.callback(c, interaction, f"quest:{meta['sha'][:12]}"))
+    assert c.runner.calls == 1
+    assert any(t.startswith("<@10> ✅") for t in channel.sent)
+    assert "Vérification terminée" in interaction.sent[-1] and "✅" in interaction.sent[-1]

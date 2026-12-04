@@ -125,7 +125,7 @@ Players send their files to the bot, which tests that they generate. Requires Do
 | `/apworld send file` | everyone | Submits a custom world. It is **not used** until an admin approves it. |
 | `/apworld list` | everyone | Approved and pending APWORLDs. |
 | `/apworld get file` | admin | Downloads a pending APWORLD to inspect it. |
-| `/apworld approve file` · `/apworld reject file` | admin | Approves (the affected YAMLs are then re-checked, results posted in the `/apserver` channel) or deletes it. |
+| `/apworld approve file` · `/apworld reject file` | admin | Approves (the affected YAMLs are then re-checked: results are posted in the `/apserver` channel, or where the command was run if none is set, and summarized to the admin) or deletes it. |
 | `/apworld remove name` | admin | Deletes an approved APWORLD. |
 | `/generate` | admin | Generates the multiworld with all submitted YAMLs and sends the zip privately (**it contains the spoiler log**). Upload it to <https://archipelago.gg/uploads>, then `/apserver`. |
 

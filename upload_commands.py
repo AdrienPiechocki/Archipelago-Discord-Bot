@@ -117,18 +117,22 @@ class Uploads(commands.Cog):
             except discord.HTTPException:
                 log.exception("Impossible de transmettre le résultat")
 
-    async def announce(self, gid: int, text: str, ping: int | None = None):
-        """Message dans le salon configuré avec /apserver ; seul `ping` peut être notifié."""
+    async def announce(self, gid: int, text: str, ping: int | None = None, fallback=None) -> bool:
+        """Message dans le salon configuré avec /apserver, sinon dans `fallback` (le salon de la commande) :
+        les envois ont souvent lieu avant que la partie soit hébergée. Seul `ping` peut être notifié."""
         channel_id = self.library.store.guild(gid)["channel"]
-        channel = self.bot.get_channel(channel_id) if channel_id else None
-        if channel is None:
-            return
+        configured = self.bot.get_channel(channel_id) if channel_id else None
         mentions = discord.AllowedMentions(users=[discord.Object(ping)], roles=False, everyone=False) if ping \
             else NO_MENTIONS
-        try:
-            await channel.send(text[:2000], allowed_mentions=mentions)
-        except discord.DiscordException:
-            log.exception("Impossible d'écrire dans le salon")
+        for channel in (configured, fallback):
+            if channel is None:
+                continue
+            try:
+                await channel.send(text[:2000], allowed_mentions=mentions)
+                return True
+            except discord.DiscordException:
+                log.exception("Impossible d'écrire dans le salon %s", channel.id)
+        return False
 
     async def download(self, attachment: discord.Attachment, limit: int) -> bytes:
         if attachment.size > limit:
@@ -225,7 +229,7 @@ class Uploads(commands.Cog):
                                       "soit utilisé.")
         await self.announce(gid, f"📦 <@{uid}> a envoyé `{name}.apworld`{game} (empreinte `{meta['sha'][:12]}`).\n"
                                  "Admins : `/apworld get` pour l'examiner, puis `/apworld approve` ou "
-                                 "`/apworld reject`.")
+                                 "`/apworld reject`.", fallback=interaction.channel)
 
     @apworld_group.command(name="list", description="Liste les APWORLD validés et en attente")
     async def apworld_list(self, interaction: discord.Interaction):
@@ -267,18 +271,32 @@ class Uploads(commands.Cog):
         except (UploadError, OSError) as e:
             return await interaction.response.send_message(f"❌ {e}", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await self.reply(interaction, f"✅ `{name}.apworld` validé. Je vérifie les YAML concernés.")
-        await self.announce(gid, f"✅ `{name}.apworld` a été validé.", ping=meta["owner"])
         # les YAML de ce jeu, plus tous ceux qui n'étaient pas encore bons
         keys = [k for k, m in self.library.yamls(gid).items()
                 if m["status"] != "ok" or not meta["game"] or meta["game"] in m["games"]]
+        intro = f"Je vérifie {len(keys)} YAML…" if keys else \
+            "Aucun YAML à vérifier pour l'instant : le test aura lieu au prochain `/yaml send`."
+        await self.reply(interaction, f"✅ `{name}.apworld` validé. {intro}")
+        await self.announce(gid, f"✅ `{name}.apworld` a été validé.", ping=meta["owner"], fallback=interaction.channel)
+        summary, unposted = [], 0
         for key in keys:
             yaml_meta = self.library.yamls(gid).get(key)
-            if not yaml_meta:
+            if not yaml_meta:  # retiré pendant les vérifications précédentes
                 continue
             owner = yaml_meta["owner"]
             text, _ = await self.check_yaml(gid, key)
-            await self.announce(gid, f"<@{owner}> {text}", ping=owner)
+            if not await self.announce(gid, f"<@{owner}> {text}", ping=owner, fallback=interaction.channel):
+                unposted += 1
+            status = self.library.yamls(gid).get(key, {}).get("status")
+            summary.append(f"{STATUS.get(status, '❔')} {describe_yaml(yaml_meta)} (<@{owner}>)")
+        if not summary:
+            return
+        title = "Vérification terminée :"
+        if unposted:
+            title += (f"\n⚠️ {unposted} résultat(s) non publiés : donne au bot le droit d'écrire dans ce salon "
+                      "(détail d'une erreur : `/yaml check`).")
+        for page in pages([title, *summary]):
+            await self.reply(interaction, page)
 
     @apworld_group.command(name="reject", description="Refuse et supprime un APWORLD en attente (admin)")
     @app_commands.describe(file="APWORLD en attente")
@@ -290,7 +308,8 @@ class Uploads(commands.Cog):
         if not meta:
             return await interaction.response.send_message("Aucun APWORLD de ce nom en attente.", ephemeral=True)
         await interaction.response.send_message(f"🗑️ `{name}.apworld` refusé.", ephemeral=True)
-        await self.announce(interaction.guild_id, f"🚫 `{name}.apworld` a été refusé.", ping=meta["owner"])
+        await self.announce(interaction.guild_id, f"🚫 `{name}.apworld` a été refusé.", ping=meta["owner"],
+                            fallback=interaction.channel)
 
     @apworld_group.command(name="remove", description="Supprime un APWORLD validé (admin)")
     @app_commands.describe(name="APWORLD validé")
@@ -350,4 +369,5 @@ class Uploads(commands.Cog):
         if len(result.output) > interaction.guild.filesize_limit:
             return await self.reply(interaction, f"{text}\nTrop gros pour Discord. Sur le serveur du bot : `{path}`")
         await self.reply(interaction, text, [discord.File(io.BytesIO(result.output), filename=filename)])
-        await self.announce(gid, f"🎲 Le multiworld a été généré avec succès ({count} YAML).")
+        await self.announce(gid, f"🎲 Le multiworld a été généré avec succès ({count} YAML).",
+                            fallback=interaction.channel)
