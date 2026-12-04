@@ -33,6 +33,7 @@ class UploadError(Exception):
 class YamlInfo:
     names: list[str]  # noms de slots déclarés
     games: list[str]  # jeux possibles (plusieurs si le jeu est tiré au sort)
+    worlds: list[tuple[list[str], list[str]]]  # (noms, jeux possibles) de chaque document : un monde chacun
 
 
 def digest(data: bytes) -> str:
@@ -50,7 +51,7 @@ def inspect_yaml(data: bytes) -> YamlInfo:
         raise UploadError(f"YAML illisible : {str(e)[:800]}")
     if not docs:
         raise UploadError("Le fichier est vide.")
-    names, games = [], []
+    worlds = []
     for doc in docs:
         if not isinstance(doc, dict):
             raise UploadError("Ce n'est pas un YAML de joueur Archipelago (clés `name` et `game` attendues).")
@@ -58,12 +59,14 @@ def inspect_yaml(data: bytes) -> YamlInfo:
         if not name or not game:
             raise UploadError("Il manque la clé `name` ou `game`.")
         # name et game peuvent être des tirages pondérés : {"valeur": poids}
-        names += [str(n) for n in (name if isinstance(name, (dict, list)) else [name])]
+        names = [str(n) for n in (name if isinstance(name, (dict, list)) else [name])]
         if isinstance(game, dict):
-            games += [str(g) for g, weight in game.items() if weight != 0]
+            games = [str(g) for g, weight in game.items() if weight != 0]
         else:
-            games += [str(g) for g in (game if isinstance(game, list) else [game])]
-    return YamlInfo(list(dict.fromkeys(names)), list(dict.fromkeys(games)))
+            games = [str(g) for g in (game if isinstance(game, list) else [game])]
+        worlds.append((names, games))
+    return YamlInfo(list(dict.fromkeys(n for names, _ in worlds for n in names)),
+                    list(dict.fromkeys(g for _, games in worlds for g in games)), worlds)
 
 
 def yaml_stem(filename: str) -> str:
@@ -140,6 +143,17 @@ class Library:
                       "status": "unchecked", "time": time.time()}
         self.store.save()
         return key
+
+    def worlds(self, gid: int) -> list[tuple[int, list[str], list[str]]]:
+        """(joueur, noms, jeux possibles) de chaque monde envoyé."""
+        found = []
+        for key, meta in self.yamls(gid).items():
+            try:
+                worlds = inspect_yaml(self.yaml_path(gid, key).read_bytes()).worlds
+            except (OSError, UploadError):  # fichier disparu ou abîmé : on garde au moins ce qu'on sait
+                worlds = [(meta["names"], meta["games"])]
+            found += [(meta["owner"], names, games) for names, games in worlds]
+        return found
 
     def set_yaml_status(self, gid: int, key: str, sha: str, status: str):
         meta = self.yamls(gid).get(key)

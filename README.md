@@ -120,6 +120,7 @@ Players send their files to the bot, which tests that they generate. Requires Do
 |---|---|---|
 | `/yaml send file` | everyone | Saves your YAML (same file name = replaced) and test-generates it alone. Errors are returned privately with the full log. |
 | `/yaml check file` · `/yaml remove file` | owner or admin | Reruns the test / removes the file. |
+| `/participants` | everyone | Public list of players and their games (from the submitted YAMLs), with the number of players, games and distinct titles. |
 | `/yaml list` | everyone | All submitted YAMLs: ✅ generates · ❌ fails · ⏳ waiting for an APWORLD approval · ❔ not checked. |
 | `/apworld send file` | everyone | Submits a custom world. It is **not used** until an admin approves it. |
 | `/apworld list` | everyone | Approved and pending APWORLDs. |

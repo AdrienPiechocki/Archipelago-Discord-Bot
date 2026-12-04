@@ -3,7 +3,7 @@ import asyncio
 import bot as botmod
 from jobs import Result
 from storage import Store
-from upload_commands import Uploads
+from upload_commands import Uploads, format_participants
 from uploads import Library
 
 from test_uploads import apworld
@@ -51,4 +51,15 @@ def test_commands_register(tmp_path):
         return names, payload
 
     names, _ = asyncio.run(go())
-    assert {"yaml", "apworld", "generate", "apserver"} <= names
+    assert {"yaml", "apworld", "generate", "participants", "apserver"} <= names
+
+
+def test_participants_counts_each_world(tmp_path):
+    c = cog(tmp_path, Result(ok=True))
+    c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: Celeste\n---\nname: B\ngame: Hollow Knight\n")
+    c.library.add_yaml(1, 11, "c.yaml", b"name: C\ngame: Celeste\n")
+    c.library.add_yaml(1, 11, "d.yaml", b"name: D\ngame: {Celeste: 1, Doom: 1}\n")
+    text = "\n".join(format_participants(c.library.worlds(1)))
+    assert text.startswith("**2 joueurs · 4 jeux** (2 titres différents)")
+    assert "<@10> (2 jeux)\n▫️ **Celeste** — A\n▫️ **Hollow Knight** — B" in text
+    assert "**Celeste ou Doom** — D" in text

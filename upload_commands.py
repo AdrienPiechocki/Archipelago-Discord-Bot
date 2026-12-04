@@ -36,6 +36,24 @@ def describe_yaml(meta: dict) -> str:
     return f"**{safe(', '.join(meta['names']))[:80]}** — {safe(', '.join(meta['games']))[:80]}"
 
 
+def format_participants(worlds: list[tuple[int, list[str], list[str]]]) -> list[str]:
+    """worlds : (joueur, noms, jeux possibles) de chaque monde."""
+    def plural(n: int, word: str, plural_word: str) -> str:
+        return f"{n} {word if n < 2 else plural_word}"
+
+    players: dict[int, list[str]] = {}
+    for uid, names, games in worlds:
+        game = safe(" ou ".join(games) or "?")[:150]
+        players.setdefault(uid, []).append(f"▫️ **{game}** — {safe(' / '.join(names))[:80]}")
+    # les jeux tirés au sort ne sont pas connus avant la génération
+    distinct = {games[0] for _, _, games in worlds if len(games) == 1}
+    lines = [f"**{plural(len(players), 'joueur', 'joueurs')} · {plural(len(worlds), 'jeu', 'jeux')}** "
+             f"({plural(len(distinct), 'titre différent', 'titres différents')})"]
+    for uid, rows in players.items():
+        lines += ["", f"<@{uid}> ({plural(len(rows), 'jeu', 'jeux')})", *rows]
+    return lines
+
+
 def pages(lines: list[str], limit: int = 1900) -> list[str]:
     out = [""]
     for line in lines:
@@ -282,6 +300,19 @@ class Uploads(commands.Cog):
         if not self.library.remove_apworld(interaction.guild_id, "approved", name):
             return await interaction.response.send_message("APWORLD validé introuvable.", ephemeral=True)
         await interaction.response.send_message(f"🗑️ `{name}.apworld` supprimé.", ephemeral=True)
+
+    # --- /participants ------------------------------------------------
+
+    @app_commands.command(name="participants", description="Affiche les participants, leurs jeux et les totaux")
+    @app_commands.guild_only()
+    async def participants(self, interaction: discord.Interaction):
+        worlds = self.library.worlds(interaction.guild_id)
+        if not worlds:
+            return await interaction.response.send_message("Aucun participant : aucun YAML envoyé (`/yaml send`).",
+                                                           ephemeral=True)
+        await interaction.response.defer()
+        for page in pages(format_participants(worlds)):
+            await interaction.followup.send(page, allowed_mentions=NO_MENTIONS)
 
     # --- /generate ----------------------------------------------------
 
