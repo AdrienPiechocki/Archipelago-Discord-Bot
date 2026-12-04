@@ -21,7 +21,6 @@ from storage import Store
 MAX_YAML_SIZE = 256 * 1024
 MAX_APWORLD_SIZE = 50 * 1024 * 1024
 MAX_MANIFEST_SIZE = 64 * 1024
-MAX_YAMLS_PER_USER = 10
 MAX_PENDING_PER_USER = 10
 
 
@@ -131,8 +130,6 @@ class Library:
         # préfixe par joueur : pas de collision, et jamais "meta.yaml"/"weights.yaml" (spéciaux pour Archipelago)
         key = f"{uid}_{yaml_stem(filename)}.yaml"
         yamls = self.yamls(gid)
-        if key not in yamls and sum(m["owner"] == uid for m in yamls.values()) >= MAX_YAMLS_PER_USER:
-            raise UploadError(f"Tu as déjà {MAX_YAMLS_PER_USER} YAML enregistrés, retires-en avec `/yaml remove`.")
         for other, meta in yamls.items():
             # les noms avec {player}, {NUMBER}... sont complétés à la génération
             taken = [n for n in info.names if "{" not in n and n in meta["names"]]

@@ -129,7 +129,7 @@ Players send their files to the bot, which tests that they generate. Requires Do
 | `/apworld remove name` | admin | Deletes an approved APWORLD. |
 | `/generate` | admin | Generates the multiworld with all submitted YAMLs and sends the zip privately (**it contains the spoiler log**). Upload it to <https://archipelago.gg/uploads>, then `/apserver`. |
 
-Limits: YAML 256 KB, APWORLD 50 MB, 10 YAMLs per player. Slot names must be unique. A zip too large for Discord stays in `uploads/<server id>/last_generation.zip` (`docker compose cp bot:/data/uploads/<server id>/last_generation.zip .`). `/reset` deletes the uploaded files.
+Limits: YAML 256 KB, APWORLD 50 MB, 10 pending APWORLDs per player (no limit on YAMLs). Slot names must be unique. A zip too large for Discord stays in `uploads/<server id>/last_generation.zip` (`docker compose cp bot:/data/uploads/<server id>/last_generation.zip .`). `/reset` deletes the uploaded files.
 
 The single-YAML test runs the fill only (`--skip_output`): no output files, so no ROM needed. It can pass while the full `/generate` fails. For games that need a base ROM, `/generate` requires it: uncomment the `./roms` volume in `docker-compose.yml` and put the ROMs there under the file names Archipelago expects. An APWORLD needing Python packages that Archipelago doesn't ship won't load (add them in `Dockerfile.generator`).
 
