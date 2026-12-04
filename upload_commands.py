@@ -15,6 +15,8 @@ from uploads import Library, UploadError
 log = logging.getLogger("uploads")
 NO_MENTIONS = discord.AllowedMentions.none()
 STATUS = {"ok": "✅", "failed": "❌", "unchecked": "❔", "waiting": "⏳"}
+STATUS_LABELS = {"ok": "valide(s)", "failed": "en échec", "unchecked": "non vérifié(s)",
+                 "waiting": "en attente d'APWORLD"}
 
 
 def safe(text: str) -> str:
@@ -36,19 +38,39 @@ def describe_yaml(meta: dict) -> str:
     return f"**{safe(', '.join(meta['names']))[:80]}** — {safe(', '.join(meta['games']))[:80]}"
 
 
-def format_participants(worlds: list[tuple[int, list[str], list[str]]]) -> list[str]:
-    """worlds : (joueur, noms, jeux possibles) de chaque monde."""
+def apworld_note(games: list[str], approved: set[str], pending: set[str]) -> str:
+    """État des APWORLD envoyés pour ces jeux (reconnus par le jeu indiqué dans leur manifeste)."""
+    notes = []
+    for game in games:
+        if game in approved:
+            note = "📦 APWORLD validé" + (" (nouvelle version en attente)" if game in pending else "")
+        elif game in pending:
+            note = "📦 APWORLD en attente de validation"
+        else:
+            continue  # jeu officiel, APWORLD pas encore envoyé ou sans manifeste : on ne peut pas savoir
+        notes.append(note if len(games) == 1 else f"{note} pour {safe(game)[:50]}")
+    return "".join(f" · {n}" for n in notes)
+
+
+def format_participants(worlds: list[tuple[int, list[str], list[str], str]],
+                        approved: set[str] = frozenset(), pending: set[str] = frozenset()) -> list[str]:
+    """worlds : (joueur, noms, jeux possibles, état) de chaque monde ; approved/pending : jeux des APWORLD."""
     def plural(n: int, word: str, plural_word: str) -> str:
         return f"{n} {word if n < 2 else plural_word}"
 
     players: dict[int, list[str]] = {}
-    for uid, names, games in worlds:
+    for uid, names, games, status in worlds:
         game = safe(" ou ".join(games) or "?")[:150]
-        players.setdefault(uid, []).append(f"▫️ **{game}** — {safe(' / '.join(names))[:80]}")
+        players.setdefault(uid, []).append(
+            f"{STATUS.get(status, '❔')} **{game}** — {safe(' / '.join(names))[:80]}"
+            f"{apworld_note(games, approved, pending)}")
     # les jeux tirés au sort ne sont pas connus avant la génération
-    distinct = {games[0] for _, _, games in worlds if len(games) == 1}
+    distinct = {games[0] for _, _, games, _ in worlds if len(games) == 1}
+    found = [status for *_, status in worlds]
+    counts = [f"{icon} {found.count(status)} {label}" for status, label, icon in
+              ((k, STATUS_LABELS[k], v) for k, v in STATUS.items()) if status in found]
     lines = [f"**{plural(len(players), 'joueur', 'joueurs')} · {plural(len(worlds), 'jeu', 'jeux')}** "
-             f"({plural(len(distinct), 'titre différent', 'titres différents')})"]
+             f"({plural(len(distinct), 'titre différent', 'titres différents')})", "YAML : " + " · ".join(counts)]
     for uid, rows in players.items():
         lines += ["", f"<@{uid}> ({plural(len(rows), 'jeu', 'jeux')})", *rows]
     return lines
@@ -330,7 +352,9 @@ class Uploads(commands.Cog):
             return await interaction.response.send_message("Aucun participant : aucun YAML envoyé (`/yaml send`).",
                                                            ephemeral=True)
         await interaction.response.defer()
-        for page in pages(format_participants(worlds)):
+        approved, pending = ({m["game"] for m in self.library.apworlds(interaction.guild_id, state).values()}
+                             for state in ("approved", "pending"))
+        for page in pages(format_participants(worlds, approved, pending)):
             await interaction.followup.send(page, allowed_mentions=NO_MENTIONS)
 
     # --- /generate ----------------------------------------------------

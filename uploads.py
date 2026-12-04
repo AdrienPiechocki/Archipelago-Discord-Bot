@@ -144,15 +144,15 @@ class Library:
         self.store.save()
         return key
 
-    def worlds(self, gid: int) -> list[tuple[int, list[str], list[str]]]:
-        """(joueur, noms, jeux possibles) de chaque monde envoyé."""
+    def worlds(self, gid: int) -> list[tuple[int, list[str], list[str], str]]:
+        """(joueur, noms, jeux possibles, état de vérification du fichier) de chaque monde envoyé."""
         found = []
         for key, meta in self.yamls(gid).items():
             try:
                 worlds = inspect_yaml(self.yaml_path(gid, key).read_bytes()).worlds
             except (OSError, UploadError):  # fichier disparu ou abîmé : on garde au moins ce qu'on sait
                 worlds = [(meta["names"], meta["games"])]
-            found += [(meta["owner"], names, games) for names, games in worlds]
+            found += [(meta["owner"], names, games, meta["status"]) for names, games in worlds]
         return found
 
     def set_yaml_status(self, gid: int, key: str, sha: str, status: str):
@@ -214,6 +214,11 @@ class Library:
         meta = self.apworlds(gid, state).pop(name, None)
         if meta:
             self.apworld_path(gid, state, name).unlink(missing_ok=True)
+            # les résultats qui dépendaient de ce fichier ne valent plus
+            for yaml_meta in self.yamls(gid).values():
+                affected = not meta["game"] or meta["game"] in yaml_meta["games"]
+                if affected and (state == "approved" or yaml_meta["status"] == "waiting"):
+                    yaml_meta["status"] = "unchecked"
             self.store.save()
         return meta
 
