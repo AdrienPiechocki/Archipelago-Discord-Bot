@@ -61,7 +61,8 @@ def test_participants_counts_each_world(tmp_path):
     c.library.add_yaml(1, 11, "d.yaml", b"name: D\ngame: {Celeste: 1, Doom: 1}\n")
     text = "\n".join(format_participants(c.library.worlds(1)))
     assert text.startswith("**2 joueurs · 4 jeux** (2 titres différents)")
-    assert "<@10> (2 jeux)\n❔ **Celeste** — A\n❔ **Hollow Knight** — B" in text
+    assert ("<@10> (2 jeux)\n▫️ **Celeste** — A\n-# YAML : ❔ pas encore testé\n"
+            "▫️ **Hollow Knight** — B") in text
     assert "**Celeste ou Doom** — D" in text
 
 
@@ -98,11 +99,11 @@ def test_participants_shows_validity_and_apworld_state(tmp_path):
     _, meta = c.library.add_apworld(1, 10, "quest.apworld", apworld())
     asyncio.run(c.check_yaml(1, key))
     text = "\n".join(format_participants(c.library.worlds(1), pending={"My Quest"}))
-    assert "⏳ **My Quest** — A · 📦 APWORLD en attente de validation" in text
-    assert "YAML : ⏳ 1 en attente d'APWORLD" in text
+    assert "-# YAML : ⏳ test en attente de l'APWORLD ┃ APWORLD : 📦 à approuver" in text
+    assert "YAML : ⏳ 1 test en attente de l'APWORLD" in text
     c.library.approve(1, "quest", meta["sha"][:12])
     asyncio.run(c.check_yaml(1, key))
     text = "\n".join(format_participants(c.library.worlds(1), approved={"My Quest"}))
-    assert "✅ **My Quest** — A · 📦 APWORLD validé" in text
+    assert "▫️ **My Quest** — A\n-# YAML : ✅ génération réussie ┃ APWORLD : 📦 approuvé" in text
     c.library.remove_apworld(1, "approved", "quest")
     assert c.library.yamls(1)[key]["status"] == "unchecked"

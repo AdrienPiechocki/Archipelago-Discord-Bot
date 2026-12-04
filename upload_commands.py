@@ -15,8 +15,9 @@ from uploads import Library, UploadError
 log = logging.getLogger("uploads")
 NO_MENTIONS = discord.AllowedMentions.none()
 STATUS = {"ok": "✅", "failed": "❌", "unchecked": "❔", "waiting": "⏳"}
-STATUS_LABELS = {"ok": "valide(s)", "failed": "en échec", "unchecked": "non vérifié(s)",
-                 "waiting": "en attente d'APWORLD"}
+# état du YAML (résultat du test de génération), dit en toutes lettres pour ne pas le confondre avec l'APWORLD
+STATUS_LABELS = {"ok": "génération réussie", "failed": "génération en échec", "unchecked": "pas encore testé",
+                 "waiting": "test en attente de l'APWORLD"}
 
 
 def safe(text: str) -> str:
@@ -39,17 +40,19 @@ def describe_yaml(meta: dict) -> str:
 
 
 def apworld_note(games: list[str], approved: set[str], pending: set[str]) -> str:
-    """État des APWORLD envoyés pour ces jeux (reconnus par le jeu indiqué dans leur manifeste)."""
+    """État des APWORLD envoyés pour ces jeux (reconnus par le jeu indiqué dans leur manifeste).
+
+    "Approuvé" : un admin autorise son exécution ; cela ne dit rien du YAML."""
     notes = []
     for game in games:
         if game in approved:
-            note = "📦 APWORLD validé" + (" (nouvelle version en attente)" if game in pending else "")
+            note = "approuvé" + (" (nouvelle version à approuver)" if game in pending else "")
         elif game in pending:
-            note = "📦 APWORLD en attente de validation"
+            note = "à approuver"
         else:
             continue  # jeu officiel, APWORLD pas encore envoyé ou sans manifeste : on ne peut pas savoir
         notes.append(note if len(games) == 1 else f"{note} pour {safe(game)[:50]}")
-    return "".join(f" · {n}" for n in notes)
+    return ", ".join(notes)
 
 
 def format_participants(worlds: list[tuple[int, list[str], list[str], str]],
@@ -61,14 +64,16 @@ def format_participants(worlds: list[tuple[int, list[str], list[str], str]],
     players: dict[int, list[str]] = {}
     for uid, names, games, status in worlds:
         game = safe(" ou ".join(games) or "?")[:150]
-        players.setdefault(uid, []).append(
-            f"{STATUS.get(status, '❔')} **{game}** — {safe(' / '.join(names))[:80]}"
-            f"{apworld_note(games, approved, pending)}")
+        state = f"-# YAML : {STATUS.get(status, '❔')} {STATUS_LABELS.get(status, STATUS_LABELS['unchecked'])}"
+        note = apworld_note(games, approved, pending)
+        if note:
+            state += f" ┃ APWORLD : 📦 {note}"
+        players.setdefault(uid, []).append(f"▫️ **{game}** — {safe(' / '.join(names))[:80]}\n{state}")
     # les jeux tirés au sort ne sont pas connus avant la génération
     distinct = {games[0] for _, _, games, _ in worlds if len(games) == 1}
     found = [status for *_, status in worlds]
-    counts = [f"{icon} {found.count(status)} {label}" for status, label, icon in
-              ((k, STATUS_LABELS[k], v) for k, v in STATUS.items()) if status in found]
+    counts = [f"{icon} {found.count(status)} {STATUS_LABELS[status]}"
+              for status, icon in STATUS.items() if status in found]
     lines = [f"**{plural(len(players), 'joueur', 'joueurs')} · {plural(len(worlds), 'jeu', 'jeux')}** "
              f"({plural(len(distinct), 'titre différent', 'titres différents')})", "YAML : " + " · ".join(counts)]
     for uid, rows in players.items():
