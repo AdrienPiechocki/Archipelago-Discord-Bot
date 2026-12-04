@@ -4,7 +4,35 @@ services:
     restart: unless-stopped
     env_file: .env          # DISCORD_TOKEN, GUILD_ID, ADMIN_ROLE (voir .env.example)
     volumes:
-      - bot-data:/data      # data.json (config, liens, suivi des hints) : survit aux rebuilds
+      - bot-data:/data      # data.json (config, liens, suivi des hints) et fichiers envoyés : survit aux rebuilds
+      - jobs-in:/jobs/in    # demandes de génération
+      - jobs-out:/jobs/out  # résultats
+
+  # Exécute le code des APWORLD : ni réseau, ni .env, ni data.json. Ne pas assouplir.
+  generator:
+    build:
+      context: .
+      dockerfile: Dockerfile.generator
+      args:
+        AP_VERSION: ${AP_VERSION:-0.6.8}
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    pids_limit: 256
+    init: true
+    tmpfs:
+      - /tmp:size=1g
+    environment:
+      GEN_TIMEOUT: ${GEN_TIMEOUT:-600}  # secondes par génération
+    volumes:
+      - jobs-in:/jobs/in:ro
+      - jobs-out:/jobs/out
+      # - ./roms:/roms:ro   # ROM de base, nécessaires à /generate pour certains jeux
 
 volumes:
   bot-data:
+  jobs-in:
+  jobs-out:

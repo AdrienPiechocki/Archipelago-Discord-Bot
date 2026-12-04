@@ -98,6 +98,15 @@ class Store:
     def auto_locations(self, gid: int) -> set[tuple[str, int]]:
         return {(slot, int(loc)) for slot, locs in self.guild(gid).get("auto", {}).items() for loc in locs}
 
+    # --- fichiers envoyés par les joueurs (voir uploads.Library) ------
+
+    def uploads(self, gid: int, kind: str) -> dict[str, dict]:
+        """Métadonnées modifiables en place ; appeler `save` ensuite."""
+        return self.guild(gid).setdefault(kind, {})
+
+    def save(self):
+        self._save()
+
     # --- forum des hints ---------------------------------------------
 
     def forum_of(self, gid: int) -> Optional[int]:

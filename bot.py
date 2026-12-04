@@ -4,6 +4,7 @@ import os
 import random
 import time
 from collections import deque
+from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
@@ -15,16 +16,22 @@ from dotenv import load_dotenv
 
 import recap
 from ap_client import APError, APManager, HintInfo, SlotConnection
+from checks import archipelago_admin
+from jobs import JobRunner
 from storage import Store
+from upload_commands import Uploads
+from uploads import Library
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bot")
 
 store = Store(os.getenv("DATA_FILE", "data.json"))
+# YAML et APWORLD envoyés par les joueurs : à côté de data.json par défaut
+library = Library(store, Path(os.getenv("UPLOADS_DIR") or store.path.parent / "uploads"))
+runner = JobRunner(os.getenv("JOBS_DIR"))  # absent : envoi possible, mais pas de génération
 MENTIONS = discord.AllowedMentions(users=True, roles=False, everyone=False)
 NO_MENTIONS = discord.AllowedMentions.none()
-ADMIN_ROLE = os.getenv("ADMIN_ROLE", "ArchipelagoAdmin")
 CONSOLE_COMMANDS = ["help", "players", "status", "release", "collect", "remaining", "missing", "checked",
                     "alias", "getitem", "countdown", "options", "hint", "hint_location", "admin"]
 
@@ -41,6 +48,8 @@ class ArchipelagoBot(commands.Bot):
         self.forum_lock = asyncio.Lock()  # évite de créer deux posts pour le même slot
 
     async def setup_hook(self):
+        runner.clear()
+        await self.add_cog(Uploads(self, library, runner))  # avant la synchronisation des commandes
         # Reconnecte tous les joueurs déjà liés
         for gid in store.guild_ids():
             if store.guild(gid)["host"]:
@@ -423,16 +432,6 @@ class Out:
 
 # --- administration (slash uniquement : ça manipule des mots de passe) ---------------------
 
-def archipelago_admin():
-    """Réserve une commande aux membres ayant le rôle ADMIN_ROLE."""
-    async def predicate(interaction: discord.Interaction) -> bool:
-        member = interaction.user
-        if isinstance(member, discord.Member) and any(r.name == ADMIN_ROLE for r in member.roles):
-            return True
-        raise app_commands.CheckFailure(f"Cette commande est réservée au rôle @{ADMIN_ROLE}.")
-    return app_commands.check(predicate)
-
-
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.CheckFailure):
@@ -538,12 +537,13 @@ async def apforum(interaction: discord.Interaction, forum: discord.ForumChannel 
 async def reset(interaction: discord.Interaction, confirm: str = ""):
     if confirm.strip().lower() not in ("oui", "yes"):
         return await interaction.response.send_message(
-            "⚠️ Cela efface la config du serveur, tous les liens et le suivi des hints. "
+            "⚠️ Cela efface la config du serveur, tous les liens, le suivi des hints et les fichiers envoyés. "
             "Relance `/reset confirm:oui` pour confirmer.", ephemeral=True)
     gid = interaction.guild_id
     for g, slot in [k for k in bot.ap.conns if k[0] == gid]:
         await bot.ap.drop(g, slot)
     store.reset_guild(gid)
+    library.reset(gid)
     bot.forget_hints(gid)
     bot.log_queues.pop(gid, None)
     await interaction.response.send_message(

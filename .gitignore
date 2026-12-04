@@ -161,3 +161,7 @@ cython_debug/
 
 # Bot storage (contains plaintext passwords)
 data.json
+
+# YAML / APWORLD envoyés et ROM
+uploads/
+roms/

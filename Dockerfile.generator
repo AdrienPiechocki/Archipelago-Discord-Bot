@@ -1,0 +1,37 @@
+# Générateur Archipelago : exécute le code des APWORLD envoyés par les joueurs.
+# Aucun secret ni code du bot dans cette image, à part worker.py.
+FROM python:3.13-slim AS build
+
+ARG AP_VERSION=0.6.8
+
+RUN apt-get update && apt-get install -y --no-install-recommends git gcc g++ libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch "$AP_VERSION" https://github.com/ArchipelagoMW/Archipelago /opt/Archipelago \
+    && rm -rf /opt/Archipelago/.git
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /opt/Archipelago
+# Dépendances du cœur et de tous les mondes fournis, puis modules compilés (rien ne peut l'être à l'exécution)
+RUN pip install --no-cache-dir "setuptools>=75,<81" \
+    && python ModuleUpdate.py -y \
+    && cythonize -b -i _speedups.pyx \
+    && mkdir -p Players data/sprites data/lua  # copiés dans le dossier de travail au premier usage
+
+FROM python:3.13-slim
+
+# libstdc++ pour _speedups ; libtk pour les mondes qui importent tkinter
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libtk8.6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /opt/Archipelago /opt/Archipelago
+COPY worker.py /app/worker.py
+
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    JOBS_DIR=/jobs ARCHIPELAGO_DIR=/opt/Archipelago
+
+# Même UID que le bot (volumes partagés)
+RUN useradd --system --uid 1000 generator && mkdir -p /jobs/in /jobs/out && chown -R generator /jobs
+USER generator
+
+CMD ["python", "/app/worker.py"]

@@ -1,6 +1,6 @@
 # Archipelago Discord Bot
 
-Discord bot to use the console of an [Archipelago](https://archipelago.gg) room without leaving Discord: `/hint` with autocomplete, hints sorted by player in a forum (and struck through once found), pings for the players involved, server logs, and room restart.
+Discord bot to use the console of an [Archipelago](https://archipelago.gg) room without leaving Discord, and to collect the players' YAML / APWORLD files and test the generation: `/hint` with autocomplete, hints sorted by player in a forum (and struck through once found), pings for the players involved, server logs, and room restart.
 
 ## How it works
 
@@ -22,6 +22,8 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
+The first build also builds the Archipelago generator (see *YAML and APWORLD uploads*) and takes a few minutes.
+
 `data.json` lives in the `bot-data` volume (it survives rebuilds). To back it up: `docker compose cp bot:/data/data.json .`. Only `DISCORD_TOKEN` is required in `.env`; `DATA_FILE` is already set by the image.
 
 ### Creating the Discord bot
@@ -39,6 +41,9 @@ docker compose logs -f
 | `GUILD_ID` | Optional. Your Discord server ID (developer mode → right-click the server → copy ID): slash commands appear instantly instead of taking up to 1 h. Leave empty if the bot serves several servers. |
 | `ADMIN_ROLE` | Optional. Name of the role allowed to use admin commands (default: `ArchipelagoAdmin`). The role must exist on the server. |
 | `DATA_FILE` | Optional. Storage file (default: `data.json`). |
+| `UPLOADS_DIR` | Optional. Where uploaded files are kept (default: `uploads/` next to `DATA_FILE`). |
+| `JOBS_DIR` | Folder shared with the generator, set by the Docker image. Without it, files can be uploaded but not tested. |
+| `AP_VERSION`, `GEN_TIMEOUT` | Optional, Docker Compose. Archipelago version of the generator; maximum seconds per generation (default 600). |
 
 ## Setting up on a Discord server (admins)
 
@@ -107,6 +112,37 @@ Deaths are counted per slot and for the whole game. The counters reset on a new 
 
 `/recap` posts the statistics of the linked slots, plus the death count of every slot that triggered a DeathLink (linked or not). Progress, goals and received items come from the Archipelago server: run it while the room is up, or at least without having restarted the bot since. Deaths and hints are only those the bot saw. "Items given" only counts items received by other linked slots. Locations checked and items received through `release` or `collect` are not counted, provided the bot was connected when it happened.
 
+## YAML and APWORLD uploads
+
+Players send their files to the bot, which tests that they generate. Requires Docker Compose (the `generator` service).
+
+| Command | Who | Effect |
+|---|---|---|
+| `/yaml send file` | everyone | Saves your YAML (same file name = replaced) and test-generates it alone. Errors are returned privately with the full log. |
+| `/yaml check file` · `/yaml remove file` | owner or admin | Reruns the test / removes the file. |
+| `/yaml list` | everyone | All submitted YAMLs: ✅ generates · ❌ fails · ⏳ waiting for an APWORLD approval · ❔ not checked. |
+| `/apworld send file` | everyone | Submits a custom world. It is **not used** until an admin approves it. |
+| `/apworld list` | everyone | Approved and pending APWORLDs. |
+| `/apworld get file` | admin | Downloads a pending APWORLD to inspect it. |
+| `/apworld approve file` · `/apworld reject file` | admin | Approves (the affected YAMLs are then re-checked, results posted in the `/apserver` channel) or deletes it. |
+| `/apworld remove name` | admin | Deletes an approved APWORLD. |
+| `/generate` | admin | Generates the multiworld with all submitted YAMLs and sends the zip privately (**it contains the spoiler log**). Upload it to <https://archipelago.gg/uploads>, then `/apserver`. |
+
+Limits: YAML 256 KB, APWORLD 50 MB, 10 YAMLs per player. Slot names must be unique. A zip too large for Discord stays in `uploads/<server id>/last_generation.zip` (`docker compose cp bot:/data/uploads/<server id>/last_generation.zip .`). `/reset` deletes the uploaded files.
+
+The single-YAML test runs the fill only (`--skip_output`): no output files, so no ROM needed. It can pass while the full `/generate` fails. For games that need a base ROM, `/generate` requires it: uncomment the `./roms` volume in `docker-compose.yml` and put the ROMs there under the file names Archipelago expects. An APWORLD needing Python packages that Archipelago doesn't ship won't load (add them in `Dockerfile.generator`).
+
+The Archipelago version is set by `AP_VERSION` in `.env` (default 0.6.8); after changing it: `docker compose up -d --build`.
+
+### Security
+
+An APWORLD is **arbitrary Python code**. Two protections, keep both:
+
+1. **Admin approval** of the exact file (identified by its hash). Only approve worlds from sources you trust.
+2. **Isolation**: generation runs in the `generator` container, with no network, a read-only filesystem, no capabilities, and no access to the bot token or `data.json`. It only shares two folders with the bot for requests and results.
+
+This limits the damage but is not a guarantee: a malicious approved APWORLD can still read the other submitted YAMLs, falsify generation results or exploit a container vulnerability. Never run `worker.py` directly on your machine with files you don't trust.
+
 ## Server logs
 
 `/aplogs` relays: item sends (📦), connections (🟢) and disconnections (🔴), goals (🏆), chat (💬), release / collect / countdown. Hints are not relayed (they have their forum), nor are connections from text clients such as this bot. No pings: mentions are disabled. Lines are batched every 3 s to respect Discord's limits; during a large burst, the oldest may be dropped.
@@ -123,4 +159,4 @@ Limitations: the port may change after a restart (rerun `/apserver` if needed); 
 - Hints posted before message tracking was added cannot be struck through automatically.
 - `data.json` contains passwords in plain text (permissions 600): do not commit it.
 - Tests: `pip install -r requirements-dev.txt && python -m pytest`.
-- Dependencies: `discord.py`, `websockets`, `python-dotenv`, `regex` (timeout against slow regexes).
+- Dependencies: `discord.py`, `websockets`, `python-dotenv`, `regex` (timeout against slow regexes), `PyYAML`.
