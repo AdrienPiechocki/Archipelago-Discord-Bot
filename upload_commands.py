@@ -155,22 +155,18 @@ class Uploads(commands.Cog):
             except discord.HTTPException:
                 log.exception("Impossible de transmettre le résultat")
 
-    async def announce(self, gid: int, text: str, ping: int | None = None, fallback=None) -> bool:
+    async def announce(self, gid: int, text: str, fallback=None):
         """Message dans le salon configuré avec /apchannel ou /apserver, sinon dans `fallback` (le salon de la commande) :
-        les envois ont souvent lieu avant que la partie soit hébergée. Seul `ping` peut être notifié."""
+        la partie n'est pas forcément déjà hébergée. Personne n'est notifié."""
         channel_id = self.library.store.message_channel(gid)
         configured = self.bot.get_channel(channel_id) if channel_id else None
-        mentions = discord.AllowedMentions(users=[discord.Object(ping)], roles=False, everyone=False) if ping \
-            else NO_MENTIONS
         for channel in (configured, fallback):
             if channel is None:
                 continue
             try:
-                await channel.send(text[:2000], allowed_mentions=mentions)
-                return True
+                return await channel.send(text[:2000], allowed_mentions=NO_MENTIONS)
             except discord.DiscordException:
                 log.exception("Impossible d'écrire dans le salon %s", channel.id)
-        return False
 
     async def download(self, attachment: discord.Attachment, limit: int) -> bytes:
         if attachment.size > limit:
@@ -297,30 +293,24 @@ class Uploads(commands.Cog):
         intro = f"Je vérifie {len(keys)} YAML…" if keys else \
             "Aucun YAML à vérifier pour l'instant : le test aura lieu au prochain `/yaml send`."
         await self.reply(interaction, f"📦 `{name}.apworld`{game} enregistré. {intro}")
-        await self.announce(gid, f"📦 <@{uid}> a envoyé `{name}.apworld`{game}.", fallback=interaction.channel)
         await self.recheck(interaction, keys)
 
     async def recheck(self, interaction: discord.Interaction, keys: list[str]):
-        """Revérifie des YAML : publie chaque résultat et envoie un récapitulatif à l'auteur de la commande."""
+        """Revérifie des YAML ; seul l'auteur de la commande reçoit les erreurs et le récapitulatif."""
         gid = interaction.guild_id
-        summary, unposted = [], 0
+        summary = []
         for key in keys:
             yaml_meta = self.library.yamls(gid).get(key)
             if not yaml_meta:  # retiré pendant les vérifications précédentes
                 continue
-            owner = yaml_meta["owner"]
-            text, _ = await self.check_yaml(gid, key)
-            if not await self.announce(gid, f"<@{owner}> {text}", ping=owner, fallback=interaction.channel):
-                unposted += 1
+            text, files = await self.check_yaml(gid, key)
             status = self.library.yamls(gid).get(key, {}).get("status")
-            summary.append(f"{STATUS.get(status, '❔')} {describe_yaml(yaml_meta)} (<@{owner}>)")
+            if status != "ok":
+                await self.reply(interaction, text, files)
+            summary.append(f"{STATUS.get(status, '❔')} {describe_yaml(yaml_meta)} (<@{yaml_meta['owner']}>)")
         if not summary:
             return
-        title = "Vérification terminée :"
-        if unposted:
-            title += (f"\n⚠️ {unposted} résultat(s) non publiés : le bot n'a pas le droit d'écrire dans ce salon "
-                      "(détail d'une erreur : `/yaml check`).")
-        for page in pages([title, *summary]):
+        for page in pages(["Vérification terminée :", *summary]):
             await self.reply(interaction, page)
 
     @apworld_group.command(name="list", description="Liste les APWORLD envoyés")

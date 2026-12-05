@@ -77,13 +77,13 @@ class Recorder:
         pass
 
 
-def test_recheck_posts_without_configured_channel(tmp_path):
+def test_recheck_stays_private(tmp_path):
     c = cog(tmp_path, Result(ok=True))
     key = c.library.add_yaml(1, 10, "a.yaml", b"name: A\ngame: My Quest\n")
     interaction = Recorder()
     interaction.channel = channel = Recorder()
     asyncio.run(c.recheck(interaction, [key]))
-    assert any(t.startswith("<@10> ✅") for t in channel.sent)
+    assert not channel.sent
     assert "Vérification terminée" in interaction.sent[-1] and "✅" in interaction.sent[-1]
 
 
