@@ -156,9 +156,9 @@ class Uploads(commands.Cog):
                 log.exception("Impossible de transmettre le résultat")
 
     async def announce(self, gid: int, text: str, ping: int | None = None, fallback=None) -> bool:
-        """Message dans le salon configuré avec /apserver, sinon dans `fallback` (le salon de la commande) :
+        """Message dans le salon configuré avec /apchannel ou /apserver, sinon dans `fallback` (le salon de la commande) :
         les envois ont souvent lieu avant que la partie soit hébergée. Seul `ping` peut être notifié."""
-        channel_id = self.library.store.guild(gid)["channel"]
+        channel_id = self.library.store.message_channel(gid)
         configured = self.bot.get_channel(channel_id) if channel_id else None
         mentions = discord.AllowedMentions(users=[discord.Object(ping)], roles=False, everyone=False) if ping \
             else NO_MENTIONS

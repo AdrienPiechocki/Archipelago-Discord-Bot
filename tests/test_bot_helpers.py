@@ -1,3 +1,6 @@
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
 import bot
@@ -100,3 +103,24 @@ def test_format_status_never_shows_password():
 def test_format_status_empty_config():
     text = bot.format_status({"host": None}, [])
     assert "non configuré" in text and "Aucun slot lié" in text
+
+
+def test_bot_channel_restricts_commands(monkeypatch):
+    sent = []
+
+    async def send_message(text, **kwargs):
+        sent.append(text)
+
+    def allowed(channel_id):
+        interaction = SimpleNamespace(type=None, guild_id=77, channel_id=channel_id, user=None,
+                                      response=SimpleNamespace(send_message=send_message))
+        return asyncio.run(bot.bot.tree.interaction_check(interaction))
+
+    assert allowed(1)  # pas de restriction par défaut
+    bot.store.set_server(77, "h", None, 3)
+    bot.store.set_bot_channel(77, 2)
+    assert allowed(2) and not allowed(1) and "<#2>" in sent[-1]
+    assert bot.store.message_channel(77) == 2
+    monkeypatch.setattr(bot, "is_admin", lambda user: True)
+    assert allowed(1)
+    bot.store.reset_guild(77)

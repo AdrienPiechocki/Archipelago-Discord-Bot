@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 
 import recap
 from ap_client import APError, APManager, HintInfo, SlotConnection
-from checks import archipelago_admin
+from checks import archipelago_admin, is_admin
 from jobs import JobRunner
 from storage import Store
 from upload_commands import Uploads
@@ -36,11 +36,25 @@ CONSOLE_COMMANDS = ["help", "players", "status", "release", "collect", "remainin
                     "alias", "getitem", "countdown", "options", "hint", "hint_location", "admin"]
 
 
+class ChannelTree(app_commands.CommandTree):
+    """Refuse les commandes hors du salon défini avec /apchannel (sauf aux admins)."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.type is discord.InteractionType.autocomplete or not interaction.guild_id:
+            return True
+        channel_id = store.bot_channel(interaction.guild_id)
+        if not channel_id or interaction.channel_id == channel_id or is_admin(interaction.user):
+            return True
+        await interaction.response.send_message(f"⛔ Les commandes du bot s'utilisent dans <#{channel_id}>.",
+                                                ephemeral=True)
+        return False
+
+
 class ArchipelagoBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
         intents.message_content = True  # pour les commandes "!hint"
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix="!", intents=intents, tree_cls=ChannelTree)
         self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death, self.on_auto)
         self.log_queues: dict[int, list[str]] = {}
         self.seen_hints: set[tuple] = set()
@@ -169,7 +183,7 @@ class ArchipelagoBot(commands.Bot):
                 return
 
     async def notify(self, gid: int, text: str):
-        channel_id = store.guild(gid)["channel"]
+        channel_id = store.message_channel(gid)
         channel = self.get_channel(channel_id) if channel_id else None
         if channel:
             await channel.send(text, allowed_mentions=NO_MENTIONS)
@@ -250,7 +264,7 @@ class ArchipelagoBot(commands.Bot):
         store.set_hint_messages(gid, key[1:], sent)
 
     async def post_in_channel(self, gid: int, h: HintInfo) -> list[tuple[int, int]]:
-        channel_id = store.guild(gid)["channel"]
+        channel_id = store.message_channel(gid)
         channel = self.get_channel(channel_id) if channel_id else None
         if channel is None:
             raise discord.DiscordException("salon introuvable")
@@ -453,7 +467,25 @@ async def apserver(interaction: discord.Interaction, host: str, password: str | 
     for _, entry in store.entries(gid):  # relance les connexions avec la nouvelle config
         bot.ap_connect(gid, entry)
     await interaction.response.send_message(
-        f"✅ Serveur : `{host}` — hints postés dans {ch.mention}.", ephemeral=True)
+        f"✅ Serveur : `{host}` — hints postés dans <#{store.message_channel(gid)}>.", ephemeral=True)
+
+
+@bot.tree.command(name="apchannel", description="Restreint le bot à un seul salon (sans salon : désactive)")
+@app_commands.describe(channel="Seul salon où utiliser le bot et où il poste ses messages")
+@app_commands.guild_only()
+@archipelago_admin()
+async def apchannel(interaction: discord.Interaction, channel: discord.TextChannel | None = None):
+    if channel:  # message de test : évite de restreindre le bot à un salon où il ne peut pas écrire
+        try:
+            await channel.send("📌 Les commandes du bot s'utilisent désormais ici.", allowed_mentions=NO_MENTIONS)
+        except discord.DiscordException as e:
+            return await interaction.response.send_message(
+                f"❌ Je ne peux pas écrire dans {channel.mention} ({e}). Donne au bot les permissions "
+                "« Voir le salon » et « Envoyer des messages » dans ce salon.", ephemeral=True)
+    store.set_bot_channel(interaction.guild_id, channel.id if channel else None)
+    msg = (f"✅ Le bot est restreint à {channel.mention} (les admins peuvent l'utiliser partout)." if channel
+           else "Restriction désactivée : les commandes sont utilisables partout.")
+    await interaction.response.send_message(msg, ephemeral=True)
 
 
 @bot.tree.command(name="aproom", description="Relance automatiquement la room si elle s'arrête (sans URL : désactive)")
@@ -636,7 +668,9 @@ def format_status(cfg: dict, rows: list[tuple[str, str, str]]) -> str:
     log_channel = cfg.get("log_channel")
     lines = ["**Configuration**",
              f"Serveur : `{cfg['host']}`" if cfg.get("host") else "Serveur : non configuré (`/apserver`)",
-             f"Salon des commandes : {chan(cfg.get('channel'))}",
+             f"Salon des messages : {chan(cfg.get('bot_channel') or cfg.get('channel'))}",
+             f"Commandes limitées à : {chan(cfg['bot_channel'])}" if cfg.get("bot_channel")
+             else "Commandes : utilisables partout (`/apchannel`)",
              f"Forum des hints : {chan(cfg.get('forum'))}",
              f"DeathLink : {chan(cfg.get('deathlink_channel'))}",
              f"Logs : {chan(log_channel)}" + (f" (items : {cfg.get('log_items', 'important')})" if log_channel else ""),
@@ -890,7 +924,7 @@ def format_columns(names: list[str], width: int = 60, max_cols: int = 3) -> list
 async def on_command_error(ctx: commands.Context, error: commands.CommandError):
     """Toute commande `!xxx` tapée dans le salon configuré est transmise à la console Archipelago."""
     if isinstance(error, commands.CommandNotFound):
-        if ctx.guild and store.guild(ctx.guild.id)["channel"] == ctx.channel.id:
+        if ctx.guild and store.message_channel(ctx.guild.id) == ctx.channel.id:
             command = ctx.message.content.strip()
             if command.lower().startswith("!ap "):  # `!ap players` == `!players`
                 command = "!" + command[4:].lstrip("! ")

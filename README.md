@@ -52,6 +52,7 @@ Restricted to the `@ArchipelagoAdmin` role.
 | Command | Effect |
 |---|---|
 | `/apserver host:… [password] [channel]` | Server address (e.g. `archipelago.gg:38281`), optional room password, and the channel where the bot posts its messages. **First command to run.** |
+| `/apchannel [channel]` | Restricts the bot to one channel: elsewhere, commands are refused with a private pointer to it (admins are exempt). The bot's messages, hints and `!` commands move there too, overriding the `/apserver` channel. The hint forum, log and DeathLink channels stay as configured. Without a channel: disables the restriction. |
 | `/apforum [forum]` | Posts hints in a forum, one post per slot. With no argument: disables it. |
 | `/aplogs [channel] [items]` | Relays server messages to a channel. `items`: important only (default), all, or none. With no channel: disables it. |
 | `/apdeathlink [channel]` | Announces DeathLinks in a dedicated channel (see below). With no argument: disables it. |

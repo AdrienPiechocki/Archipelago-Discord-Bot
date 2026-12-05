@@ -114,6 +114,18 @@ class Store:
         self.guild(gid)["uploads_open"] = is_open
         self._save()
 
+    def bot_channel(self, gid: int) -> Optional[int]:
+        """Salon auquel le bot est restreint (/apchannel), ou None."""
+        return self.guild(gid).get("bot_channel")
+
+    def set_bot_channel(self, gid: int, channel_id: Optional[int]):
+        self.guild(gid)["bot_channel"] = channel_id
+        self._save()
+
+    def message_channel(self, gid: int) -> Optional[int]:
+        """Salon des messages du bot : celui de /apchannel, sinon celui de /apserver."""
+        return self.bot_channel(gid) or self.guild(gid)["channel"]
+
     # --- message des participants ------------------------------------
 
     def participants_message(self, gid: int) -> Optional[tuple[int, int]]:
