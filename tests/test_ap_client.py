@@ -32,12 +32,23 @@ def test_backoff_resets_after_successful_session(monkeypatch):
                 raise asyncio.CancelledError
 
         monkeypatch.setattr(conn, "_session", session)
-        monkeypatch.setattr(ap_client.asyncio, "sleep", sleep)
+        monkeypatch.setattr(conn, "_pause", sleep)
+        conn.on_lost = lambda: lost.append(True)
         with pytest.raises(asyncio.CancelledError):
             await conn._run()
 
+    lost = []
     asyncio.run(run())
-    assert delays == [2, 4, 8, 2, 4]
+    assert delays == [2, 4, 8, 2, 4] and len(lost) == 1
+
+
+def test_retry_now_cuts_pause_short():
+    async def run():
+        conn = make_conn()
+        asyncio.get_running_loop().call_soon(conn.retry_now)
+        await asyncio.wait_for(conn._pause(60), 1)
+
+    asyncio.run(run())
 
 
 def test_room_info_reports_seed(monkeypatch):

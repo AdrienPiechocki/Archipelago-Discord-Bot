@@ -66,7 +66,9 @@ class SlotConnection:
     def __init__(self, host: str, slot: str, password: Optional[str], datapackage: DataPackage,
                  on_hint: HintCallback, on_log: Optional[LogCallback] = None,
                  on_seed: Optional[SeedCallback] = None, on_death: Optional[DeathCallback] = None,
-                 on_auto: Optional[AutoCallback] = None):
+                 on_auto: Optional[AutoCallback] = None, on_lost: Optional[Callable[[], None]] = None):
+        self.on_lost = on_lost
+        self._retry = asyncio.Event()  # posé pour écourter l'attente avant la prochaine tentative
         self.host = host
         self.slot = slot
         self.password = password or None
@@ -164,11 +166,25 @@ class SlotConnection:
                 if not self.ready.is_set():
                     self.error = f"Impossible de joindre {self.host} ({e})"
                     self.ready.set()
-            if self.connected.is_set():  # la session avait abouti : on repart du délai minimal
+            lost = self.connected.is_set()
+            if lost:  # la session avait abouti : on repart du délai minimal
                 backoff = 2
             self.connected.clear()
-            await asyncio.sleep(backoff)
+            self._retry.clear()
+            if lost and self.on_lost:
+                self.on_lost()
+            await self._pause(backoff)
             backoff = min(backoff * 2, 120)
+
+    async def _pause(self, delay: float):
+        """Attend avant de réessayer, sauf si `retry_now` est appelé entre-temps."""
+        try:
+            await asyncio.wait_for(self._retry.wait(), delay)
+        except asyncio.TimeoutError:
+            pass
+
+    def retry_now(self):
+        self._retry.set()
 
     async def _session(self):
         async with await self._open() as ws:
@@ -405,7 +421,9 @@ class APManager:
                  on_log: Optional[Callable[[int, SlotConnection, dict, str], Awaitable[None]]] = None,
                  on_seed: Optional[Callable[[int, str], Awaitable[None]]] = None,
                  on_death: Optional[Callable[[int, str, Optional[float], Optional[str]], Awaitable[None]]] = None,
-                 on_auto: Optional[Callable[[int, str, int], Awaitable[None]]] = None):
+                 on_auto: Optional[Callable[[int, str, int], Awaitable[None]]] = None,
+                 on_lost: Optional[Callable[[], None]] = None):
+        self._on_lost = on_lost
         self._on_hint = on_hint
         self._on_log = on_log
         self._on_seed = on_seed
@@ -469,7 +487,7 @@ class APManager:
                 await self._on_auto(guild_id, finder, location)
 
         conn = SlotConnection(host, slot, password, self.datapackages.setdefault(host, DataPackage()),
-                              cb, log_cb, seed_cb, death_cb, auto_cb)
+                              cb, log_cb, seed_cb, death_cb, auto_cb, self._on_lost)
         conn.start()
         return conn
 

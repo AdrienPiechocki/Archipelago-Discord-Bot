@@ -108,7 +108,9 @@ def test_keepalive_notifies_down_then_up(client, store, monkeypatch):
 
     monkeypatch.setattr(bot, "ping_room", ping)
     store.set_room_url(G, "https://archipelago.gg/room/x")
-    conn = SimpleNamespace(alive=True, ready=asyncio.Event(), connected=asyncio.Event())
+    retries = []
+    conn = SimpleNamespace(alive=True, ready=asyncio.Event(), connected=asyncio.Event(),
+                           retry_now=lambda: retries.append(True))
     conn.ready.set()
     client.ap.conns[(G, "Alice")] = conn
     state = {}
@@ -120,7 +122,19 @@ def test_keepalive_notifies_down_then_up(client, store, monkeypatch):
         await client.keepalive_tick(None, G, state)
 
     asyncio.run(run())
-    assert len(pings) == 1 and len(client.channel.sent) == 2
+    assert len(pings) == 1 and len(client.channel.sent) == 2 and len(retries) == 2
+
+    async def stops_again():
+        conn.connected.clear()
+        await client.keepalive_tick(None, G, state)  # nouvel arrêt : visite immédiate
+        state["last_ping"] -= 20
+        await client.keepalive_tick(None, G, state)  # début d'arrêt : on insiste
+        state["down_since"] -= bot.KEEPALIVE_FAST_WINDOW
+        state["last_ping"] -= 20
+        await client.keepalive_tick(None, G, state)  # arrêt prolongé : visites espacées
+
+    asyncio.run(stops_again())
+    assert len(pings) == 3
 
 
 @pytest.mark.parametrize("linked, who", [(True, "<@42>"), (False, "**Alice**")])

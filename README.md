@@ -149,7 +149,7 @@ This limits the damage but is not a guarantee: a malicious APWORLD can still rea
 
 ## Keeping the room alive (archipelago.gg)
 
-archipelago.gg shuts a room down after 2 h without a **new location checked**. Staying connected does not count as activity. With `/aproom url:https://archipelago.gg/room/<id>`, if all linked slots are disconnected, the bot notifies in the channel and visits the room page, which restarts it (save preserved). Its connections re-establish themselves.
+archipelago.gg shuts a room down after 2 h without a **new location checked**. Staying connected does not count as activity. With `/aproom url:https://archipelago.gg/room/<id>`, if all linked slots are disconnected, the bot notifies in the channel and visits the room page, which restarts it (save preserved). It reacts within a few seconds of the disconnection, then for 3 min revisits the page every 15 s and retries its connections every 5 s (afterwards: page every 2 min). The shutdown itself cannot be prevented, so a short interruption remains.
 
 Limitations: the port may change after a restart (rerun `/apserver` if needed); with no linked slot, the bot cannot detect the shutdown and visits the page every 10 min. This timeout exists to save resources on a shared site: it's up to you to judge whether that's acceptable for your game, otherwise host the room yourself.
 

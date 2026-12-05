@@ -50,12 +50,21 @@ class ChannelTree(app_commands.CommandTree):
         return False
 
 
+# Relance de la room (secondes)
+KEEPALIVE_IDLE = 60  # intervalle de surveillance quand tout va bien
+KEEPALIVE_SETTLE = 5  # après une déconnexion : laisse tomber les autres slots et ignore les micro-coupures
+KEEPALIVE_FAST = 5  # intervalle de surveillance et de reconnexion juste après l'arrêt
+KEEPALIVE_FAST_WINDOW = 180  # durée de cette phase rapide ; au-delà, on espace pour ne pas harceler le site
+
+
 class ArchipelagoBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
         intents.message_content = True  # pour les commandes "!hint"
         super().__init__(command_prefix="!", intents=intents, tree_cls=ChannelTree)
-        self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death, self.on_auto)
+        self.connection_lost = asyncio.Event()  # réveille la surveillance de la room sans attendre
+        self.ap = APManager(self.on_hint, self.on_log, self.on_seed, self.on_death, self.on_auto,
+                            self.connection_lost.set)
         self.log_queues: dict[int, list[str]] = {}
         self.seen_hints: set[tuple] = set()
         self.seen_deaths: deque[tuple] = deque(maxlen=200)
@@ -92,13 +101,22 @@ class ArchipelagoBot(commands.Bot):
         headers = {"User-Agent": "archipelago-discord-bot"}  # sans User-Agent de navigateur : réponse allégée
         async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as http:
             while True:
+                self.connection_lost.clear()
+                delay = KEEPALIVE_IDLE
                 for gid in store.guild_ids():
                     if store.room_url_of(gid):
                         try:
                             await self.keepalive_tick(http, gid, state.setdefault(gid, {}))
                         except Exception:  # noqa: BLE001
                             log.exception("keepalive")
-                await asyncio.sleep(60)
+                        down_since = state[gid].get("down_since")
+                        if down_since is not None and time.monotonic() - down_since < KEEPALIVE_FAST_WINDOW:
+                            delay = KEEPALIVE_FAST
+                try:
+                    await asyncio.wait_for(self.connection_lost.wait(), delay)
+                    await asyncio.sleep(KEEPALIVE_SETTLE)
+                except asyncio.TimeoutError:
+                    pass
 
     async def keepalive_tick(self, http, gid: int, st: dict):
         conns = [c for (g, _), c in self.ap.conns.items() if g == gid and c.alive]
@@ -106,18 +124,27 @@ class ArchipelagoBot(commands.Bot):
             return  # premières connexions en cours : on ne sait pas encore
         up = any(c.connected.is_set() for c in conns) if conns else None  # None : aucun slot lié, on ne sait pas
         if up:
+            st.pop("down_since", None)
             if st.pop("down", False):
                 await self.notify(gid, "✅ La room Archipelago est de nouveau en ligne.")
             return
+        now = time.monotonic()
         if up is False and not st.get("down"):
             st["down"] = True
+            st["down_since"] = now
+            st.pop("last_ping", None)  # nouvel arrêt : on relance tout de suite
             await self.notify(gid, "⚠️ La room Archipelago ne répond plus (arrêtée pour inactivité ?). "
                                    "Je tente de la relancer…")
         # room arrêtée : visiter sa page la relance. Sans slot lié on ne peut pas savoir, donc on visite plus rarement.
-        interval = 120 if up is False else 600
-        if time.monotonic() - st.get("last_ping", float("-inf")) >= interval:
-            st["last_ping"] = time.monotonic()
+        if up is None:
+            interval = 600
+        else:  # une visite trop proche de l'arrêt peut être sans effet : on insiste au début
+            interval = 15 if now - st.get("down_since", now) < KEEPALIVE_FAST_WINDOW else 120
+        if now - st.get("last_ping", float("-inf")) >= interval:
+            st["last_ping"] = now
             await ping_room(http, store.room_url_of(gid))
+        for c in conns:  # reconnexion dès que la room revient, sans attendre le délai entre deux tentatives
+            c.retry_now()
 
     async def on_log(self, gid: int, conn: SlotConnection, pkt: dict, text: str):
         """Message du serveur Archipelago à relayer dans le salon des logs."""
