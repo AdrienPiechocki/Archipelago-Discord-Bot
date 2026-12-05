@@ -1,4 +1,5 @@
 """Commandes Discord : envoi des YAML et APWORLD, vérification et génération."""
+import asyncio
 import io
 import logging
 import time
@@ -15,6 +16,7 @@ from uploads import Library, UploadError
 log = logging.getLogger("uploads")
 NO_MENTIONS = discord.AllowedMentions.none()
 STATUS = {"ok": "✅", "failed": "❌", "unchecked": "❔"}
+PARTICIPANTS_LIMIT = 4000  # texte maximal d'un message à composants Discord
 # état du YAML (résultat du test de génération), dit en toutes lettres pour ne pas le confondre avec l'APWORLD
 STATUS_LABELS = {"ok": "génération réussie", "failed": "génération en échec", "unchecked": "pas encore testé"}
 
@@ -39,8 +41,9 @@ def describe_yaml(meta: dict) -> str:
 
 
 def format_participants(worlds: list[tuple[int, list[str], list[str], str]],
-                        custom: set[str] = frozenset()) -> list[str]:
-    """worlds : (joueur, noms, jeux possibles, état) de chaque monde ; custom : jeux des APWORLD envoyés."""
+                        custom: set[str] = frozenset(), compact: bool = False) -> list[str]:
+    """worlds : (joueur, noms, jeux possibles, état) de chaque monde ; custom : jeux des APWORLD envoyés.
+    compact : une seule ligne par monde, l'état réduit à ses icônes."""
     def plural(n: int, word: str, plural_word: str) -> str:
         return f"{n} {word if n < 2 else plural_word}"
 
@@ -52,17 +55,48 @@ def format_participants(worlds: list[tuple[int, list[str], list[str], str]],
         sent = [safe(g)[:50] for g in games if g in custom]
         if sent:
             state += " ┃ APWORLD : 📦 envoyé" + (f" pour {', '.join(sent)}" if len(games) > 1 else "")
-        players.setdefault(uid, []).append(f"▫️ **{game}** — {safe(' / '.join(names))[:80]}\n{state}")
+        row = f"**{game}** — {safe(' / '.join(names))[:80]}"
+        if compact:
+            row = f"{STATUS.get(status, '❔')}{'📦' if sent else ''} {row}"
+        else:
+            row = f"▫️ {row}\n{state}"
+        players.setdefault(uid, []).append(row)
     # les jeux tirés au sort ne sont pas connus avant la génération
     distinct = {games[0] for _, _, games, _ in worlds if len(games) == 1}
     found = [status for *_, status in worlds]
     counts = [f"{icon} {found.count(status)} {STATUS_LABELS[status]}"
               for status, icon in STATUS.items() if status in found]
-    lines = [f"**{plural(len(players), 'joueur', 'joueurs')} · {plural(len(worlds), 'jeu', 'jeux')}** "
+    lines = [f"**👥 {plural(len(players), 'joueur', 'joueurs')} · 🎮 {plural(len(worlds), 'jeu', 'jeux')}** "
              f"({plural(len(distinct), 'titre différent', 'titres différents')})", "YAML : " + " · ".join(counts)]
     for uid, rows in players.items():
         lines += ["", f"<@{uid}> ({plural(len(rows), 'jeu', 'jeux')})", *rows]
     return lines
+
+
+def participants_text(worlds: list[tuple[int, list[str], list[str], str]], custom: set[str] = frozenset(),
+                      limit: int = PARTICIPANTS_LIMIT) -> str:
+    """La liste des participants en un seul message : en version compacte puis tronquée si elle ne tient pas."""
+    if not worlds:
+        return "Aucun participant : aucun YAML envoyé (`/yaml send`)."
+    for compact in (False, True):
+        lines = format_participants(worlds, custom, compact)
+        text = "\n".join(lines)
+        if len(text) <= limit:
+            return text
+    kept, size = [], 0
+    for line in lines:
+        size += len(line) + 1
+        if size > limit - 60:  # place pour la dernière ligne
+            break
+        kept.append(line)
+    return "\n".join(kept) + f"\n… liste tronquée ({len(lines) - len(kept)} lignes masquées)."
+
+
+def participants_view(text: str) -> discord.ui.LayoutView:
+    # un message à composants accepte 4000 caractères, contre 2000 pour un message ordinaire
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.TextDisplay(text))
+    return view
 
 
 def pages(lines: list[str], limit: int = 1900) -> list[str]:
@@ -82,6 +116,7 @@ class Uploads(commands.Cog):
         self.bot = bot
         self.library = library
         self.runner = runner
+        self.participants_lock = asyncio.Lock()  # les modifications du message sont appliquées dans l'ordre
 
     # --- vérification -------------------------------------------------
 
@@ -97,6 +132,7 @@ class Uploads(commands.Cog):
         except (JobError, OSError) as e:
             return f"❔ {label} : enregistré mais non vérifié. {e}", []
         self.library.set_yaml_status(gid, key, sha, "ok" if result.ok else "failed")
+        await self.refresh_participants(gid)
         if result.ok:
             return f"✅ {label} : la génération réussit.", []
         text = f"❌ {label} : la génération échoue.\n{code_block(result.error)}"
@@ -144,6 +180,31 @@ class Uploads(commands.Cog):
         except discord.HTTPException:
             raise UploadError("Impossible de télécharger le fichier depuis Discord, réessaie.")
 
+    # --- ouverture des envois -----------------------------------------
+
+    async def refuse_if_closed(self, interaction: discord.Interaction) -> bool:
+        """Répond et renvoie True si les envois sont fermés ; les admins peuvent toujours envoyer."""
+        if self.library.store.uploads_open(interaction.guild_id) or is_admin(interaction.user):
+            return False
+        await interaction.response.send_message("🔒 Les envois de YAML et d'APWORLD sont fermés.", ephemeral=True)
+        return True
+
+    @app_commands.command(name="uploads", description="Ouvre ou ferme les envois de YAML et d'APWORLD (admin)")
+    @app_commands.describe(state="on : tout le monde peut envoyer ; off : réservé aux admins")
+    @app_commands.choices(state=[app_commands.Choice(name="on", value="on"),
+                                 app_commands.Choice(name="off", value="off")])
+    @app_commands.guild_only()
+    @archipelago_admin()
+    async def uploads_toggle(self, interaction: discord.Interaction, state: str):
+        gid = interaction.guild_id
+        is_open = state == "on"
+        self.library.store.set_uploads_open(gid, is_open)
+        text = ("🔓 Les envois de YAML et d'APWORLD sont ouverts." if is_open
+                else "🔒 Les envois de YAML et d'APWORLD sont fermés.")
+        await interaction.response.send_message(f"✅ Envois {'ouverts' if is_open else 'fermés (sauf admins)'}.",
+                                                ephemeral=True)
+        await self.announce(gid, text, fallback=interaction.channel)
+
     # --- /yaml --------------------------------------------------------
 
     async def yaml_autocomplete(self, interaction: discord.Interaction, current: str):
@@ -166,12 +227,15 @@ class Uploads(commands.Cog):
     @app_commands.describe(file="Ton fichier .yaml (un envoi avec le même nom remplace le précédent)")
     async def yaml_send(self, interaction: discord.Interaction, file: discord.Attachment):
         gid = interaction.guild_id
+        if await self.refuse_if_closed(interaction):
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             data = await self.download(file, uploads.MAX_YAML_SIZE)
             key = self.library.add_yaml(gid, interaction.user.id, file.filename, data)
         except UploadError as e:
             return await self.reply(interaction, f"❌ {e}")
+        await self.refresh_participants(gid)
         text, files = await self.check_yaml(gid, key)
         await self.reply(interaction, text, files)
 
@@ -194,6 +258,7 @@ class Uploads(commands.Cog):
         self.library.remove_yaml(interaction.guild_id, file)
         await interaction.response.send_message(f"🗑️ {describe_yaml(meta)} retiré.", ephemeral=True,
                                                 allowed_mentions=NO_MENTIONS)
+        await self.refresh_participants(interaction.guild_id)
 
     @yaml_group.command(name="list", description="Liste les YAML envoyés et le résultat de leur vérification")
     async def yaml_list(self, interaction: discord.Interaction):
@@ -216,12 +281,15 @@ class Uploads(commands.Cog):
     @app_commands.describe(file="Le fichier .apworld")
     async def apworld_send(self, interaction: discord.Interaction, file: discord.Attachment):
         gid, uid = interaction.guild_id, interaction.user.id
+        if await self.refuse_if_closed(interaction):
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             data = await self.download(file, uploads.MAX_APWORLD_SIZE)
             name, meta = self.library.add_apworld(gid, uid, file.filename, data, is_admin(interaction.user))
         except UploadError as e:
             return await self.reply(interaction, f"❌ {e}")
+        await self.refresh_participants(gid)
         game = f" ({safe(meta['game'])})" if meta["game"] else ""
         # les YAML de ce jeu, plus tous ceux qui n'étaient pas encore bons
         keys = [k for k, m in self.library.yamls(gid).items()
@@ -273,20 +341,57 @@ class Uploads(commands.Cog):
             return await interaction.response.send_message("APWORLD introuvable parmi les tiens.", ephemeral=True)
         self.library.remove_apworld(interaction.guild_id, name)
         await interaction.response.send_message(f"🗑️ `{name}.apworld` supprimé.", ephemeral=True)
+        await self.refresh_participants(interaction.guild_id)
 
     # --- /participants ------------------------------------------------
 
-    @app_commands.command(name="participants", description="Affiche les participants, leurs jeux et les totaux")
+    def render_participants(self, gid: int) -> discord.ui.LayoutView:
+        custom = {m["game"] for m in self.library.apworlds(gid).values()}
+        return participants_view(participants_text(self.library.worlds(gid), custom))
+
+    async def refresh_participants(self, gid: int):
+        """Met à jour le message publié par /participants, s'il y en a un. N'échoue jamais."""
+        async with self.participants_lock:
+            ref = self.library.store.participants_message(gid)
+            if not ref:
+                return
+            try:
+                await self.participants_ref(ref).edit(view=self.render_participants(gid),
+                                                      allowed_mentions=NO_MENTIONS)
+            except discord.NotFound:  # message ou salon supprimé à la main
+                self.library.store.set_participants_message(gid, None)
+            except Exception:  # noqa: BLE001 - la commande en cours ne doit pas échouer pour autant
+                log.exception("Impossible de mettre à jour le message des participants")
+
+    def participants_ref(self, ref: tuple[int, int]) -> discord.PartialMessage:
+        channel_id, message_id = ref
+        return self.bot.get_partial_messageable(channel_id).get_partial_message(message_id)
+
+    @app_commands.command(name="participants",
+                          description="Publie la liste des participants, tenue à jour automatiquement (admin)")
     @app_commands.guild_only()
+    @archipelago_admin()
     async def participants(self, interaction: discord.Interaction):
-        worlds = self.library.worlds(interaction.guild_id)
-        if not worlds:
-            return await interaction.response.send_message("Aucun participant : aucun YAML envoyé (`/yaml send`).",
-                                                           ephemeral=True)
-        await interaction.response.defer()
-        custom = {m["game"] for m in self.library.apworlds(interaction.guild_id).values()}
-        for page in pages(format_participants(worlds, custom)):
-            await interaction.followup.send(page, allowed_mentions=NO_MENTIONS)
+        gid = interaction.guild_id
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self.participants_lock:
+            old = self.library.store.participants_message(gid)
+            try:
+                message = await interaction.channel.send(view=self.render_participants(gid),
+                                                         allowed_mentions=NO_MENTIONS)
+            except discord.DiscordException as e:
+                return await self.reply(interaction, f"❌ Je ne peux pas écrire dans ce salon ({e}).")
+            self.library.store.set_participants_message(gid, (message.channel.id, message.id))
+            text = f"✅ Liste publiée : {message.jump_url}\nTu peux l'épingler, elle se met à jour toute seule."
+            if old:  # un seul message par serveur
+                try:
+                    await self.participants_ref(old).delete()
+                except discord.NotFound:
+                    pass
+                except discord.DiscordException:
+                    log.exception("Impossible de supprimer l'ancien message des participants")
+                    text += "\n⚠️ L'ancien message n'a pas pu être supprimé : il ne sera plus mis à jour."
+        await self.reply(interaction, text)
 
     # --- /generate ----------------------------------------------------
 

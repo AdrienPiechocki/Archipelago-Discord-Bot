@@ -66,7 +66,7 @@ Restricted to the `@ArchipelagoAdmin` role.
 
 | Command | Effect |
 |---|---|
-| `/link slot [password]` | Links a slot (checks that it can be reached). |
+| `/link slot` | Links a slot (checks that it can be reached). |
 | `/unlink [slot]` | Removes a slot (the active one by default). |
 | `/slot [slot]` | With no argument: lists your slots (⭐ = active). With one: switches the active slot. |
 | `/status` | Shows the server configuration and the connection state of every linked slot (private reply, no passwords). |
@@ -120,7 +120,8 @@ Players send their files to the bot, which tests that they generate. Requires Do
 |---|---|---|
 | `/yaml send file` | everyone | Saves your YAML (same file name = replaced) and test-generates it alone. Errors are returned privately with the full log. |
 | `/yaml check file` · `/yaml remove file` | owner or admin | Reruns the test / removes the file. |
-| `/participants` | everyone | Public list of players and their games (from the submitted YAMLs), with the number of players, games and distinct titles, each YAML's test result (✅ ❌ ❔) and whether a matching APWORLD was submitted (recognized by the game named in its manifest). |
+| `/participants` | admin | Posts in the current channel the list of players and their games (from the submitted YAMLs), with the number of players, games and distinct titles, each YAML's test result (✅ ❌ ❔) and whether a matching APWORLD was submitted (recognized by the game named in its manifest). There is **one such message per server**, edited automatically on every change, so you can pin it. Running the command again posts a new one and deletes the old one. A long list switches to one line per game, then is truncated. It survives `/reset` (shown empty). |
+| `/uploads state:on\|off` | admin | Opens or closes `/yaml send` and `/apworld send` (open by default; `/reset` reopens). While closed, only admins can send; checking, listing and removing still work. The change is announced in the `/apserver` channel (or where the command was run). |
 | `/yaml list` | everyone | All submitted YAMLs: ✅ generates · ❌ fails · ❔ not checked. |
 | `/apworld send file` | everyone | Submits a custom world, **used immediately**. The affected YAMLs are re-checked: results are posted in the `/apserver` channel (or where the command was run) and summarized to the sender. Only its author or an admin can replace it. |
 | `/apworld list` | everyone | Submitted APWORLDs. |

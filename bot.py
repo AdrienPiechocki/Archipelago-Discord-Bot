@@ -542,12 +542,17 @@ async def reset(interaction: discord.Interaction, confirm: str = ""):
     gid = interaction.guild_id
     for g, slot in [k for k in bot.ap.conns if k[0] == gid]:
         await bot.ap.drop(g, slot)
+    participants = store.participants_message(gid)
     store.reset_guild(gid)
     library.reset(gid)
+    if participants:  # le message (peut-être épinglé) reste suivi et affiche la liste vidée
+        store.set_participants_message(gid, participants)
     bot.forget_hints(gid)
     bot.log_queues.pop(gid, None)
     await interaction.response.send_message(
         "🗑️ Données du serveur effacées. Refais `/apserver` pour recommencer.", ephemeral=True)
+    if uploads_cog := bot.get_cog("Uploads"):
+        await uploads_cog.refresh_participants(gid)
 
 
 # --- gestion des slots ----------------------------------------------------------------------
@@ -559,9 +564,9 @@ async def slot_autocomplete(interaction: discord.Interaction, current: str):
 
 
 @bot.tree.command(name="link", description="Associe ton compte Discord à un slot Archipelago (tu peux en lier plusieurs)")
-@app_commands.describe(slot="Nom exact du slot", password="Mot de passe du slot si différent de celui de la room")
+@app_commands.describe(slot="Nom exact du slot")
 @app_commands.guild_only()
-async def link(interaction: discord.Interaction, slot: str, password: str | None = None):
+async def link(interaction: discord.Interaction, slot: str):
     gid, uid = interaction.guild_id, interaction.user.id
     g = store.guild(gid)
     if not g["host"]:
@@ -572,10 +577,10 @@ async def link(interaction: discord.Interaction, slot: str, password: str | None
     await interaction.response.defer(ephemeral=True)
 
     try:
-        await bot.ap.connect_checked(gid, g["host"], slot, password or g["password"])
+        await bot.ap.connect_checked(gid, g["host"], slot, g["password"])
     except APError as e:
         return await interaction.followup.send(f"❌ {e}", ephemeral=True)
-    store.link(gid, uid, slot, password)
+    store.link(gid, uid, slot, None)
     n = len(store.slots_of(gid, uid))
     extra = f" Tu as {n} slots liés, `/slot` pour changer de slot actif." if n > 1 else ""
     await interaction.followup.send(f"✅ Lié au slot **{slot}** (slot actif).{extra}", ephemeral=True)

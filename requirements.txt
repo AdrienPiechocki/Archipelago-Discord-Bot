@@ -1,4 +1,4 @@
-discord.py>=2.4
+discord.py>=2.6
 websockets>=13
 python-dotenv>=1.0
 regex>=2024.0

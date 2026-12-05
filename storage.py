@@ -107,6 +107,24 @@ class Store:
     def save(self):
         self._save()
 
+    def uploads_open(self, gid: int) -> bool:
+        return self.guild(gid).get("uploads_open", True)
+
+    def set_uploads_open(self, gid: int, is_open: bool):
+        self.guild(gid)["uploads_open"] = is_open
+        self._save()
+
+    # --- message des participants ------------------------------------
+
+    def participants_message(self, gid: int) -> Optional[tuple[int, int]]:
+        """(salon, message) publié par /participants, ou None."""
+        ref = self.guild(gid).get("participants_message")
+        return tuple(ref) if ref else None
+
+    def set_participants_message(self, gid: int, ref: Optional[tuple[int, int]]):
+        self.guild(gid)["participants_message"] = list(ref) if ref else None
+        self._save()
+
     # --- forum des hints ---------------------------------------------
 
     def forum_of(self, gid: int) -> Optional[int]:
